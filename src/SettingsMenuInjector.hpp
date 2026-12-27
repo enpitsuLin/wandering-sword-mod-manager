@@ -46,6 +46,9 @@ namespace ModManagerCore
 
             int32_t lastComboIndex{-1};
             float lastSliderNorm{-1.0f};
+            std::string lastKeybindValue{};
+            bool lastKeybindEnabled{true};
+            bool lastKeybindHovered{false};
         };
 
         struct InjectedViewState
@@ -66,6 +69,14 @@ namespace ModManagerCore
             std::vector<BoundControl> controls{};
         };
 
+        struct CachedHotkey
+        {
+            std::string modId{};
+            std::string key{};
+            uint16_t vk{0};
+            bool enabled{false};
+        };
+
         auto OnEngineTick() -> void;
         auto OnProcessEventPre(RC::Unreal::UObject* context, RC::Unreal::UFunction* function, void* params) -> void;
         auto OnProcessEventPost(RC::Unreal::UObject* context, RC::Unreal::UFunction* function, void* params) -> void;
@@ -75,6 +86,12 @@ namespace ModManagerCore
         auto SyncValuesToWidgets(InjectedViewState& state) -> void;
         auto PollActiveControls(InjectedViewState& state) -> void;
         auto ReconcileTabFocusState(InjectedViewState& state, RC::Unreal::UObject* configView) -> void;
+
+        auto StartKeybindCapture(const std::string& modId, const std::string& key) -> void;
+        auto CancelKeybindCapture() -> void;
+        auto PollKeybindCapture(bool anyModTabActive) -> void;
+        auto PollGlobalHotkeys(bool anyConfigVisible) -> void;
+        auto ApplyKeybindVisualState(const BoundControl& ctrl, bool enabled, const std::string& keyName, bool isEditing, bool isHovered) -> void;
 
         auto ApplyModTabVisuals(RC::Unreal::UObject* visualTab, RC::Unreal::UObject* worldContext) -> void;
         auto SetModTabActive(InjectedViewState& state, bool isActive) -> void;
@@ -108,5 +125,15 @@ namespace ModManagerCore
         RC::Unreal::FWeakObjectPtr m_cachedIconTexture{};
         std::unordered_map<RC::Unreal::UObject*, InjectedViewState> m_views{};
         std::unordered_map<RC::Unreal::UObject*, std::function<void()>> m_proxyCallbacks{};
+
+        // Keybind capture & global hotkey engine state (GameThread only)
+        bool m_isCapturingKeybind{false};
+        std::string m_captureModId{};
+        std::string m_captureKey{};
+        std::array<bool, 256> m_captureBaselineDown{};
+        uint64_t m_hotkeyCooldownUntilTick{0};
+        uint64_t m_hotkeyCacheVersion{0};
+        std::vector<CachedHotkey> m_cachedHotkeys{};
+        std::array<bool, 256> m_prevVkDown{};
     };
 } // namespace ModManagerCore

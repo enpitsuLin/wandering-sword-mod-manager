@@ -24,6 +24,7 @@ namespace ModManagerCore
         Slider,
         Button,
         Info,
+        Keybind,
     };
 
     struct ItemDef
@@ -50,10 +51,12 @@ namespace ModManagerCore
         // Native C++ callbacks (invoked on the GameThread)
         std::function<void(const SettingValue&)> onChange{};
         std::function<void()> onClick{};
+        std::function<void()> onPress{};
 
-        // Internal Lua callback metadata (0 / -1 / -2 means none)
+        // Internal Lua callback metadata (<= 0 means none)
         std::string luaOwnerMod{};
-        int luaCallbackRef{-2}; // LUA_NOREF
+        int luaCallbackRef{-1};
+        int luaPressCallbackRef{-1};
     };
 
     struct SectionDef

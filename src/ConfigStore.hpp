@@ -68,6 +68,7 @@ namespace ModManagerCore
         auto SetInfo(const std::string& modId, const std::string& key, const std::string& text) -> bool;
         auto SetEnabled(const std::string& modId, const std::string& key, bool enabled) -> bool;
         auto TriggerButtonClick(const std::string& modId, const std::string& key) -> bool;
+        auto TriggerKeybindPress(const std::string& modId, const std::string& key) -> bool;
 
         auto GetSnapshot() const -> std::vector<RuntimeModState>;
         auto DrainPendingCallbacks() -> std::vector<PendingCallback>;

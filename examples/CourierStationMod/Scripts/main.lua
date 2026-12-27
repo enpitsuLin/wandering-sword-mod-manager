@@ -1,4 +1,4 @@
--- Opens the native courier station UI via F2 and optionally makes every station free.
+-- Opens the native courier station UI via a configurable hotkey and optionally makes every station free.
 
 local MOD_ID = "CourierStationMod"
 local MOD_TITLE = "驿站快捷与免费"
@@ -9,7 +9,8 @@ local MAX_APPLY_ATTEMPTS = 120
 local RETRY_INTERVAL_MS = 1000
 
 local config = {
-    f2Enabled = true,
+    hotkeyEnabled = true,
+    hotkey = "F2",
     freeTravel = true,
 }
 
@@ -108,16 +109,14 @@ local function openCourierUI()
 end
 
 local function installHooks()
-    if not IsKeyBindRegistered(Key.F2) then
-        RegisterKeyBind(Key.F2, function()
-            if not config.f2Enabled then
-                return
-            end
-            ExecuteInGameThread(openCourierUI)
-        end)
-        log("F2 keybind registered")
-    else
-        log("F2 already registered, skipped")
+    -- Fallback to static F2 keybind only when ModManagerCore is not installed.
+    if not ModMenu then
+        if not IsKeyBindRegistered(Key.F2) then
+            RegisterKeyBind(Key.F2, function()
+                ExecuteInGameThread(openCourierUI)
+            end)
+            log("fallback F2 keybind registered")
+        end
     end
 
     RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
@@ -142,11 +141,27 @@ local function registerMenu()
                 items = {
                     {
                         type = "toggle",
-                        key = "f2_enabled",
-                        label = "启用 F2 快捷打开驿站",
-                        default = config.f2Enabled,
+                        key = "hotkey_enabled",
+                        label = "启用快捷打开驿站",
+                        default = config.hotkeyEnabled,
                         onChange = function(val)
-                            config.f2Enabled = val == true
+                            config.hotkeyEnabled = val == true
+                            ModMenu.SetEnabled(MOD_ID, "open_hotkey", config.hotkeyEnabled)
+                        end,
+                    },
+                    {
+                        type = "keybind",
+                        key = "open_hotkey",
+                        label = "快捷打开驿站按键",
+                        default = config.hotkey,
+                        onChange = function(newKey)
+                            config.hotkey = tostring(newKey or "")
+                            log("hotkey changed to: " .. (config.hotkey ~= "" and config.hotkey or "unbound"))
+                        end,
+                        onPress = function()
+                            if config.hotkeyEnabled then
+                                openCourierUI()
+                            end
                         end,
                     },
                     {
@@ -172,8 +187,10 @@ local function registerMenu()
         },
     })
 
-    config.f2Enabled = ModMenu.Get(MOD_ID, "f2_enabled") ~= false
+    config.hotkeyEnabled = ModMenu.Get(MOD_ID, "hotkey_enabled") ~= false
+    config.hotkey = tostring(ModMenu.Get(MOD_ID, "open_hotkey") or "F2")
     config.freeTravel = ModMenu.Get(MOD_ID, "free_travel") ~= false
+    ModMenu.SetEnabled(MOD_ID, "open_hotkey", config.hotkeyEnabled)
 end
 
 local function start()

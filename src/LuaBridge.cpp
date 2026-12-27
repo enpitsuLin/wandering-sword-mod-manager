@@ -182,7 +182,9 @@ namespace ModManagerCore
                             for _, item in ipairs(sec.items) do
                                 if type(item) == "table" then
                                     local itemType = type(item.type) == "string" and item.type or "info"
-                                    local cbFn = (itemType:lower() == "button") and item.onClick or item.onChange
+                                    local lowerType = itemType:lower()
+                                    local cbFn = (lowerType == "button") and item.onClick or item.onChange
+                                    local pressFn = (lowerType == "keybind") and item.onPress or nil
                                     local outItem = {
                                         type = itemType,
                                         key = item.key,
@@ -197,6 +199,7 @@ namespace ModManagerCore
                                         integer = item.integer,
                                         default = item.default,
                                         callbackId = registerCallback(cbFn),
+                                        pressCallbackId = registerCallback(pressFn),
                                     }
                                     outSec.items[#outSec.items + 1] = outItem
                                 end
@@ -420,6 +423,10 @@ end
                             {
                                 item.type = ItemType::Button;
                             }
+                            else if (typeStr == "keybind")
+                            {
+                                item.type = ItemType::Keybind;
+                            }
                             else
                             {
                                 item.type = ItemType::Info;
@@ -431,6 +438,7 @@ end
                             item.locked = jItem.value("locked", false);
                             item.enabled = jItem.value("enabled", true);
                             item.luaCallbackRef = jItem.value("callbackId", -1);
+                            item.luaPressCallbackRef = jItem.value("pressCallbackId", -1);
 
                             if (jItem.contains("options") && jItem["options"].is_array())
                             {

@@ -22,11 +22,12 @@ ModMenu.Register({
         {
             title = "基础设置",
             items = {
-                { type = "toggle", key = "enabled", label = "启用功能", default = true, onChange = function(v) end },
-                { type = "select", key = "mode", label = "模式", options = { "模式A", "模式B" }, default = "模式A", locked = false, onChange = function(v) end },
-                { type = "slider", key = "rate", label = "倍率", min = 0, max = 100, step = 5, default = 50, onChange = function(v) end },
-                { type = "button", key = "reset", label = "恢复默认", onClick = function() end },
-                { type = "info",   key = "status", label = "状态：", value = "就绪" },
+                { type = "toggle",  key = "enabled", label = "启用功能", default = true, onChange = function(v) end },
+                { type = "select",  key = "mode",    label = "模式",     options = { "模式A", "模式B" }, default = "模式A", locked = false, onChange = function(v) end },
+                { type = "slider",  key = "rate",    label = "倍率",     min = 0, max = 100, step = 5, default = 50, onChange = function(v) end },
+                { type = "keybind", key = "hotkey",  label = "快捷键",   default = "F2", onChange = function(k) end, onPress = function() end },
+                { type = "button",  key = "reset",   label = "恢复默认", onClick = function() end },
+                { type = "info",    key = "status",  label = "状态：",   value = "就绪" },
             },
         },
     },
@@ -46,7 +47,7 @@ ModMenu.Register({
 
 1. [`examples/AutoFishingMod`](examples/AutoFishingMod/Scripts/main.lua)：自动钓鱼（总开关、自动甩竿、延迟滑块）
 2. [`examples/TownAutoHealMod`](examples/TownAutoHealMod/Scripts/main.lua)：进城自动回满（开关、触发模式下拉框、手动回满按钮）
-3. [`examples/CourierStationMod`](examples/CourierStationMod/Scripts/main.lua)：驿站快捷与免费（F2 开关、免费开关及原价恢复、打开驿站按钮）
+3. [`examples/CourierStationMod`](examples/CourierStationMod/Scripts/main.lua)：驿站快捷与免费（快捷开关、原版样式自定义键位 `keybind`、免费开关及原价恢复、打开驿站按钮）
 4. [`examples/AutoSaveMod`](examples/AutoSaveMod/Scripts/main.lua)：过图自动存档（开关、立即存档按钮）
 5. [`examples/CompareFullLootMod`](examples/CompareFullLootMod/Scripts/main.lua)：切磋全掉落（全掉落开关、左侧提示补齐开关）
 6. [`examples/SleepSoundMod`](examples/SleepSoundMod/Scripts/main.lua)：睡眠音效（开关、音量滑块）

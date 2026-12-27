@@ -99,4 +99,5 @@ namespace ModManagerCore::UMG
     auto CallUpdateLockStatus(RC::Unreal::UObject* lockRow, bool locked) -> bool;
     auto CallUpdateActiveStatus(RC::Unreal::UObject* tabBtn, bool isActive) -> bool;
     auto CallSyncTabIndex(RC::Unreal::UObject* configView, int32_t tabIndex) -> bool;
+    auto CallPlayEditingAnim(RC::Unreal::UObject* inputItem) -> bool;
 } // namespace ModManagerCore::UMG

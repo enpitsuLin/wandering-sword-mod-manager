@@ -1,4 +1,5 @@
 #include "SettingsMenuInjector.hpp"
+#include "KeybindRegistry.hpp"
 #include "LuaBridge.hpp"
 #include "UMGHelpers.hpp"
 #include "Utf8Utils.hpp"
@@ -50,6 +51,10 @@ namespace ModManagerCore
         constexpr WidgetAsset ASSET_TWO_TEXT{
                 L"/Game/JH/JHNeoUI/Modules/Shared/Common/Text/BPVE_JHCommon2TXT",
                 L"/Game/JH/JHNeoUI/Modules/Shared/Common/Text/BPVE_JHCommon2TXT.BPVE_JHCommon2TXT_C",
+        };
+        constexpr WidgetAsset ASSET_KEYBIND_LINE{
+                L"/Game/JH/JHNeoUI/Modules/Config2/input_mapping/BPVE_InputMappingItem2",
+                L"/Game/JH/JHNeoUI/Modules/Config2/input_mapping/BPVE_InputMappingItem2.BPVE_InputMappingItem2_C",
         };
 
         constexpr std::wstring_view FALLBACK_TAB_ICON_PKG = L"/Game/JH/JHNeoUI/UIAssets/Config/shezhi67_qitashezhiTB";
@@ -326,6 +331,8 @@ namespace ModManagerCore
         // 3. Reconcile & sync all active injected ConfigView2 instances
         const uint64_t latestStructVer = ConfigStore::Instance().GetStructureVersion();
         const uint64_t latestValVer = ConfigStore::Instance().GetValueVersion();
+        bool anyConfigVisible = false;
+        bool anyModTabActive = false;
 
         for (auto it = m_views.begin(); it != m_views.end();)
         {
@@ -353,13 +360,27 @@ namespace ModManagerCore
 
             ReconcileTabFocusState(state, configView);
 
+            const bool viewVisible = UMG::IsVisible(configView);
+            if (viewVisible)
+            {
+                anyConfigVisible = true;
+            }
+
             if (state.isModTabActive)
             {
+                if (viewVisible)
+                {
+                    anyModTabActive = true;
+                }
                 PollActiveControls(state);
             }
 
             ++it;
         }
+
+        // 4. Keybind capture & global hotkey dispatch
+        PollKeybindCapture(anyModTabActive);
+        PollGlobalHotkeys(anyConfigVisible);
     }
 
     auto SettingsMenuInjector::ReconcileTabFocusState(InjectedViewState& state, UObject* configView) -> void
@@ -1174,6 +1195,115 @@ namespace ModManagerCore
                         ctrl.interactiveWidget = UMG::MakeWeak(GetInnerButton(btn));
                         state.controls.push_back(std::move(ctrl));
                     }
+                    else if (def.type == ItemType::Keybind)
+                    {
+                        UObject* row = CreateAssetWidget(ASSET_KEYBIND_LINE, playerController);
+                        if (!row)
+                        {
+                            continue;
+                        }
+
+                        // Disable built-in gamepad/VM layer to avoid null OwnerVM crashes
+                        if (UObject* gpBtn = UMG::GetObjectProp(row, L"BTN_Config_InputLine"))
+                        {
+                            UMG::SetVisibility(gpBtn, UMG::VIS_COLLAPSED);
+                            UMG::ClearMulticastDelegate(gpBtn, L"OnBtnClicked");
+                        }
+                        if (UObject* iconImg = UMG::GetObjectProp(row, L"IMG_Icon"))
+                        {
+                            UMG::SetVisibility(iconImg, UMG::VIS_COLLAPSED);
+                        }
+                        if (UObject* keyIcon = UMG::GetObjectProp(row, L"IMG_KeyDisplay"))
+                        {
+                            UMG::SetVisibility(keyIcon, UMG::VIS_COLLAPSED);
+                        }
+
+                        const std::wstring wideLabel = Utf8::ToWide(def.label);
+                        if (UObject* titleTxt = UMG::GetObjectProp(row, L"TXT_Title"))
+                        {
+                            UMG::SetTextBlockText(titleTxt, wideLabel);
+                            if (UObject* titleSlot = UMG::GetObjectProp(titleTxt, L"Slot"))
+                            {
+                                UMG::SetCanvasSlotPosition(titleSlot, 20.0f, 0.0f);
+                            }
+                        }
+                        if (UObject* titleDis = UMG::GetObjectProp(row, L"TXT_Title_Disable"))
+                        {
+                            UMG::SetTextBlockText(titleDis, wideLabel);
+                            if (UObject* titleSlot = UMG::GetObjectProp(titleDis, L"Slot"))
+                            {
+                                UMG::SetCanvasSlotPosition(titleSlot, 20.0f, 0.0f);
+                            }
+                        }
+                        UMG::SetVisibility(row, UMG::VIS_HIT_TEST_INVISIBLE);
+
+                        UObject* overlay = UMG::ConstructNativeWidget(L"/Script/UMG.Overlay", configView);
+                        UObject* hitBtn = UMG::ConstructNativeWidget(L"/Script/UMG.Button", configView);
+                        UObject* sizeBox = UMG::ConstructNativeWidget(L"/Script/UMG.SizeBox", configView);
+                        if (!overlay || !hitBtn || !sizeBox)
+                        {
+                            continue;
+                        }
+
+                        if (UObject* visSlot = UMG::AddChildToOverlay(overlay, row))
+                        {
+                            UMG::SetSlotHorizontalAlignment(visSlot, UMG::ALIGN_FILL);
+                            UMG::SetSlotVerticalAlignment(visSlot, UMG::ALIGN_FILL);
+                        }
+
+                        UMG::MakeButtonTransparent(hitBtn);
+                        if (UObject* hitSlot = UMG::AddChildToOverlay(overlay, hitBtn))
+                        {
+                            UMG::SetSlotHorizontalAlignment(hitSlot, UMG::ALIGN_FILL);
+                            UMG::SetSlotVerticalAlignment(hitSlot, UMG::ALIGN_FILL);
+                        }
+
+                        std::string modIdCopy = mod.id;
+                        std::string keyCopy = def.key;
+                        BindButtonProxy(
+                                hitBtn,
+                                L"OnClicked",
+                                configView,
+                                state.pageProxyObjects,
+                                [this, modIdCopy, keyCopy]() {
+                                    if (m_isCapturingKeybind && m_captureModId == modIdCopy && m_captureKey == keyCopy)
+                                    {
+                                        CancelKeybindCapture();
+                                    }
+                                    else
+                                    {
+                                        StartKeybindCapture(modIdCopy, keyCopy);
+                                    }
+                                },
+                                true);
+                        UMG::SetIsEnabled(hitBtn, itemState.enabled);
+
+                        UMG::SetSizeBoxOverrides(sizeBox, 701.0f, 46.0f);
+                        UMG::AddChild(sizeBox, overlay);
+
+                        if (UObject* rowSlot = UMG::AddChildToVerticalBox(secVBox, sizeBox))
+                        {
+                            UMG::SetSlotHorizontalAlignment(rowSlot, UMG::ALIGN_LEFT);
+                            UMG::SetSlotPadding(rowSlot, 0.0f, 0.0f, 0.0f, 2.0f);
+                        }
+
+                        const std::string curKey = std::holds_alternative<std::string>(itemState.value) ? std::get<std::string>(itemState.value) : std::string{};
+                        const bool isEditing = m_isCapturingKeybind && m_captureModId == mod.id && m_captureKey == def.key;
+
+                        BoundControl ctrl{};
+                        ctrl.modId = mod.id;
+                        ctrl.key = def.key;
+                        ctrl.type = ItemType::Keybind;
+                        ctrl.rowWidget = UMG::MakeWeak(row);
+                        ctrl.interactiveWidget = UMG::MakeWeak(hitBtn);
+                        ctrl.valueTextWidget = UMG::MakeWeak(UMG::GetObjectProp(row, L"TXT_KeyDisplay"));
+                        ctrl.lastKeybindValue = curKey;
+                        ctrl.lastKeybindEnabled = itemState.enabled;
+                        ctrl.lastKeybindHovered = false;
+
+                        ApplyKeybindVisualState(ctrl, itemState.enabled, curKey, isEditing, false);
+                        state.controls.push_back(std::move(ctrl));
+                    }
                     else if (def.type == ItemType::Info)
                     {
                         UObject* row = CreateAssetWidget(ASSET_TWO_TEXT, playerController);
@@ -1292,6 +1422,22 @@ namespace ModManagerCore
                     UMG::SetIsEnabled(innerBtn, itemState.enabled);
                 }
             }
+            else if (ctrl.type == ItemType::Keybind)
+            {
+                const std::string curKey = std::holds_alternative<std::string>(itemState.value) ? std::get<std::string>(itemState.value) : std::string{};
+                const bool isEditing = m_isCapturingKeybind && m_captureModId == ctrl.modId && m_captureKey == ctrl.key;
+                if (!itemState.enabled && isEditing)
+                {
+                    CancelKeybindCapture();
+                }
+                if (UObject* hitBtn = UMG::ResolveWeak(ctrl.interactiveWidget))
+                {
+                    UMG::SetIsEnabled(hitBtn, itemState.enabled);
+                }
+                ctrl.lastKeybindValue = curKey;
+                ctrl.lastKeybindEnabled = itemState.enabled;
+                ApplyKeybindVisualState(ctrl, itemState.enabled, curKey, isEditing && itemState.enabled, ctrl.lastKeybindHovered);
+            }
             else if (ctrl.type == ItemType::Info)
             {
                 if (UObject* row = UMG::ResolveWeak(ctrl.valueTextWidget))
@@ -1359,6 +1505,242 @@ namespace ModManagerCore
                     }
                 }
             }
+            else if (ctrl.type == ItemType::Keybind)
+            {
+                UObject* hitBtn = UMG::ResolveWeak(ctrl.interactiveWidget);
+                if (!hitBtn)
+                {
+                    continue;
+                }
+                const bool hovered = UMG::IsHovered(hitBtn);
+                if (hovered != ctrl.lastKeybindHovered)
+                {
+                    ctrl.lastKeybindHovered = hovered;
+                    const bool isEditing = m_isCapturingKeybind && m_captureModId == ctrl.modId && m_captureKey == ctrl.key;
+                    ApplyKeybindVisualState(ctrl, ctrl.lastKeybindEnabled, ctrl.lastKeybindValue, isEditing, hovered);
+                }
+            }
         }
+    }
+
+    auto SettingsMenuInjector::ApplyKeybindVisualState(const BoundControl& ctrl, bool enabled, const std::string& keyName, bool isEditing, bool isHovered) -> void
+    {
+        UObject* row = UMG::ResolveWeak(ctrl.rowWidget);
+        if (!row)
+        {
+            return;
+        }
+
+        if (UObject* imgBg = UMG::GetObjectProp(row, L"IMG_BG"))
+        {
+            UMG::SetVisibility(imgBg, enabled ? UMG::VIS_HIT_TEST_INVISIBLE : UMG::VIS_COLLAPSED);
+        }
+        if (UObject* imgDisable = UMG::GetObjectProp(row, L"IMG_Disable"))
+        {
+            UMG::SetVisibility(imgDisable, enabled ? UMG::VIS_COLLAPSED : UMG::VIS_HIT_TEST_INVISIBLE);
+        }
+        if (UObject* imgActive = UMG::GetObjectProp(row, L"IMG_Active"))
+        {
+            UMG::SetVisibility(imgActive, (enabled && (isEditing || isHovered)) ? UMG::VIS_HIT_TEST_INVISIBLE : UMG::VIS_COLLAPSED);
+        }
+        if (UObject* titleNormal = UMG::GetObjectProp(row, L"TXT_Title"))
+        {
+            UMG::SetVisibility(titleNormal, enabled ? UMG::VIS_HIT_TEST_INVISIBLE : UMG::VIS_COLLAPSED);
+        }
+        if (UObject* titleDisable = UMG::GetObjectProp(row, L"TXT_Title_Disable"))
+        {
+            UMG::SetVisibility(titleDisable, enabled ? UMG::VIS_COLLAPSED : UMG::VIS_HIT_TEST_INVISIBLE);
+        }
+        if (UObject* keyBgNormal = UMG::GetObjectProp(row, L"IMG_KeyDisplayBG_Normal"))
+        {
+            UMG::SetVisibility(keyBgNormal, enabled ? UMG::VIS_HIT_TEST_INVISIBLE : UMG::VIS_COLLAPSED);
+        }
+        if (UObject* keyBgDisable = UMG::GetObjectProp(row, L"IMG_KeyDisplayBG_Disable"))
+        {
+            UMG::SetVisibility(keyBgDisable, enabled ? UMG::VIS_COLLAPSED : UMG::VIS_HIT_TEST_INVISIBLE);
+        }
+        if (UObject* editTip = UMG::GetObjectProp(row, L"IMG_EditingTip"))
+        {
+            UMG::SetVisibility(editTip, (enabled && isEditing) ? UMG::VIS_HIT_TEST_INVISIBLE : UMG::VIS_COLLAPSED);
+        }
+        if (UObject* keyText = UMG::ResolveWeak(ctrl.valueTextWidget))
+        {
+            UMG::SetTextBlockText(keyText, isEditing ? L"请按键..." : Keybinds::DisplayNameForKey(keyName));
+        }
+        if (enabled && isEditing)
+        {
+            UMG::CallPlayEditingAnim(row);
+        }
+    }
+
+    auto SettingsMenuInjector::StartKeybindCapture(const std::string& modId, const std::string& key) -> void
+    {
+        if (m_isCapturingKeybind)
+        {
+            CancelKeybindCapture();
+        }
+
+        m_isCapturingKeybind = true;
+        m_captureModId = modId;
+        m_captureKey = key;
+        m_captureBaselineDown.fill(false);
+
+        for (uint16_t vk = 1; vk < 256; ++vk)
+        {
+            m_captureBaselineDown[vk] = Keybinds::IsVkDown(vk);
+        }
+
+        for (auto& [_, viewState] : m_views)
+        {
+            for (const auto& ctrl : viewState.controls)
+            {
+                if (ctrl.type == ItemType::Keybind && ctrl.modId == modId && ctrl.key == key)
+                {
+                    ApplyKeybindVisualState(ctrl, ctrl.lastKeybindEnabled, ctrl.lastKeybindValue, true, true);
+                }
+            }
+        }
+
+        RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Capturing keybind for {}.{}\n"), Utf8::ToWide(modId), Utf8::ToWide(key));
+    }
+
+    auto SettingsMenuInjector::CancelKeybindCapture() -> void
+    {
+        if (!m_isCapturingKeybind)
+        {
+            return;
+        }
+
+        const std::string prevModId = m_captureModId;
+        const std::string prevKey = m_captureKey;
+        m_isCapturingKeybind = false;
+        m_captureModId.clear();
+        m_captureKey.clear();
+
+        for (auto& [_, viewState] : m_views)
+        {
+            for (const auto& ctrl : viewState.controls)
+            {
+                if (ctrl.type == ItemType::Keybind && ctrl.modId == prevModId && ctrl.key == prevKey)
+                {
+                    ApplyKeybindVisualState(ctrl, ctrl.lastKeybindEnabled, ctrl.lastKeybindValue, false, ctrl.lastKeybindHovered);
+                }
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::PollKeybindCapture(bool anyModTabActive) -> void
+    {
+        if (!m_isCapturingKeybind)
+        {
+            return;
+        }
+
+        if (!anyModTabActive || !Keybinds::IsGameWindowForeground())
+        {
+            CancelKeybindCapture();
+            return;
+        }
+
+        auto isNewPress = [&](uint16_t vk) -> bool {
+            const bool down = Keybinds::IsVkDown(vk);
+            const bool edge = down && !m_captureBaselineDown[vk];
+            m_captureBaselineDown[vk] = down;
+            return edge;
+        };
+
+        // ESC or Right-Click cancels capture without changing binding
+        if (isNewPress(VK_ESCAPE) || isNewPress(VK_RBUTTON))
+        {
+            m_hotkeyCooldownUntilTick = GetTickCount64() + 300;
+            CancelKeybindCapture();
+            return;
+        }
+
+        // Backspace or Delete clears binding
+        if (isNewPress(VK_BACK) || isNewPress(VK_DELETE))
+        {
+            const std::string modId = m_captureModId;
+            const std::string key = m_captureKey;
+            m_hotkeyCooldownUntilTick = GetTickCount64() + 300;
+            CancelKeybindCapture();
+            ConfigStore::Instance().SetValue(modId, key, std::string{}, true, true);
+            return;
+        }
+
+        for (const auto& entry : Keybinds::kAllKeys)
+        {
+            if (isNewPress(entry.vk))
+            {
+                const std::string modId = m_captureModId;
+                const std::string key = m_captureKey;
+                const std::string boundName(entry.canonical);
+                m_hotkeyCooldownUntilTick = GetTickCount64() + 350;
+                CancelKeybindCapture();
+                ConfigStore::Instance().SetValue(modId, key, boundName, true, true);
+                RC::Output::send<RC::LogLevel::Normal>(
+                        STR("[ModManagerCore] Keybind {}.{} set to {}\n"),
+                        Utf8::ToWide(modId),
+                        Utf8::ToWide(key),
+                        Utf8::ToWide(boundName));
+                return;
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::PollGlobalHotkeys(bool anyConfigVisible) -> void
+    {
+        const uint64_t latestValVer = ConfigStore::Instance().GetValueVersion();
+        if (m_hotkeyCacheVersion != latestValVer)
+        {
+            m_hotkeyCacheVersion = latestValVer;
+            m_cachedHotkeys.clear();
+            auto snapshot = ConfigStore::Instance().GetSnapshot();
+            for (const auto& mod : snapshot)
+            {
+                for (const auto& sec : mod.sections)
+                {
+                    for (const auto& item : sec.items)
+                    {
+                        if (item.def.type != ItemType::Keybind)
+                        {
+                            continue;
+                        }
+                        const std::string keyName = std::holds_alternative<std::string>(item.value) ? std::get<std::string>(item.value) : std::string{};
+                        CachedHotkey hk{};
+                        hk.modId = mod.id;
+                        hk.key = item.def.key;
+                        hk.vk = Keybinds::KeyNameToVk(keyName);
+                        hk.enabled = item.enabled && hk.vk != 0;
+                        m_cachedHotkeys.push_back(std::move(hk));
+                    }
+                }
+            }
+        }
+
+        if (m_cachedHotkeys.empty())
+        {
+            return;
+        }
+
+        const bool canFire = !m_isCapturingKeybind && !anyConfigVisible && GetTickCount64() >= m_hotkeyCooldownUntilTick && Keybinds::IsGameWindowForeground();
+
+        std::array<bool, 256> nextVkDown = m_prevVkDown;
+        for (const auto& hk : m_cachedHotkeys)
+        {
+            if (!hk.enabled || hk.vk == 0 || hk.vk >= 256)
+            {
+                continue;
+            }
+            const bool down = Keybinds::IsVkDown(hk.vk);
+            const bool edge = down && !m_prevVkDown[hk.vk];
+            nextVkDown[hk.vk] = down;
+
+            if (canFire && edge)
+            {
+                ConfigStore::Instance().TriggerKeybindPress(hk.modId, hk.key);
+            }
+        }
+        m_prevVkDown = nextVkDown;
     }
 } // namespace ModManagerCore

@@ -1,4 +1,5 @@
 #include "ConfigStore.hpp"
+#include "KeybindRegistry.hpp"
 #include "Utf8Utils.hpp"
 
 #include <DynamicOutput/DynamicOutput.hpp>
@@ -108,6 +109,13 @@ namespace ModManagerCore
             return NormalizeValueForItem(def, val);
         }
 
+        case ItemType::Keybind:
+            if (const auto* s = std::get_if<std::string>(&def.defaultValue))
+            {
+                return Keybinds::NormalizeKeyName(*s);
+            }
+            return std::string{};
+
         case ItemType::Button:
         case ItemType::Info:
         default:
@@ -191,6 +199,13 @@ namespace ModManagerCore
             }
             return val;
         }
+
+        case ItemType::Keybind:
+            if (const auto* s = std::get_if<std::string>(&raw))
+            {
+                return Keybinds::NormalizeKeyName(*s);
+            }
+            return std::string{};
 
         case ItemType::Button:
         case ItemType::Info:
@@ -476,6 +491,29 @@ namespace ModManagerCore
         return true;
     }
 
+    auto ConfigStore::TriggerKeybindPress(const std::string& modId, const std::string& key) -> bool
+    {
+        std::lock_guard lock{m_mutex};
+        auto* target = FindItemMutable(modId, key);
+        if (!target || target->def.type != ItemType::Keybind || !target->enabled)
+        {
+            return false;
+        }
+
+        if (target->def.onPress || target->def.luaPressCallbackRef > 0)
+        {
+            PendingCallback cb{};
+            cb.modId = modId;
+            cb.key = key;
+            cb.isClick = true;
+            cb.cppOnClick = target->def.onPress;
+            cb.luaOwnerMod = target->def.luaOwnerMod;
+            cb.luaCallbackRef = target->def.luaPressCallbackRef;
+            m_pendingCallbacks.push_back(std::move(cb));
+        }
+        return true;
+    }
+
     auto ConfigStore::GetSnapshot() const -> std::vector<RuntimeModState>
     {
         std::lock_guard lock{m_mutex};
@@ -554,6 +592,10 @@ namespace ModManagerCore
                     else if (item.def.type == ItemType::Slider && jv.is_number())
                     {
                         item.value = NormalizeValueForItem(item.def, jv.get<double>());
+                    }
+                    else if (item.def.type == ItemType::Keybind && jv.is_string())
+                    {
+                        item.value = NormalizeValueForItem(item.def, jv.get<std::string>());
                     }
                 }
             }

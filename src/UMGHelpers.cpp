@@ -1060,4 +1060,16 @@ namespace ModManagerCore::UMG
         configView->ProcessEvent(fn, params.Raw());
         return true;
     }
+
+    auto CallPlayEditingAnim(UObject* inputItem) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(inputItem, L"EVT_PlayEditingAnim");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        inputItem->ProcessEvent(fn, params.Raw());
+        return true;
+    }
 } // namespace ModManagerCore::UMG
