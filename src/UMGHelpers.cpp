@@ -30,8 +30,12 @@ namespace ModManagerCore::UMG
             {
                 if (func)
                 {
-                    data.resize(func->GetParmsSize(), 0);
-                    func->InitializeStruct(data.data());
+                    const auto parmsSize = func->GetParmsSize();
+                    if (parmsSize > 0)
+                    {
+                        data.resize(parmsSize, 0);
+                        func->InitializeStruct(data.data());
+                    }
                 }
             }
 
