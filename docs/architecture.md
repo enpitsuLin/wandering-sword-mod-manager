@@ -9,7 +9,8 @@
 | `include/ModManagerCore/PublicAPI.hpp` | 对外导出的纯标准 C++ 接口与 Schema 结构（零 `<Unreal/...>` 头文件依赖） |
 | `src/dllmain.cpp` | UE4SS `CppUserModBase` 入口，绑定 `on_unreal_init`、`on_lua_start`、`on_lua_stop` |
 | `src/ConfigStore.{hpp,cpp}` | 线程安全配置注册中心、`nlohmann/json` 原子持久化、结构/值版本计数、回调与 UI 指令队列 |
-| `src/LuaBridge.{hpp,cpp}` | 基于 `UE4SS.dll` 导出的 `LuaMadeSimple` API 注入 `package.preload["ModManagerCore"]`，管理跨 Mod 回调分发 |
+| `src/GameEventBus.{hpp,cpp}` | 游戏生命周期事件总线（`Ready`/`MapChanged`/`SceneEntered`/`BattleStart`/`BattleEnd`/`SaveLoaded`）与只读状态快照缓存 |
+| `src/LuaBridge.{hpp,cpp}` | 基于 `UE4SS.dll` 导出的 `LuaMadeSimple` API 注入 `package.preload["ModManagerCore"]`（含 `Menu`/`UI`/`Game`/`Table`），管理跨 Mod 回调分发 |
 | `src/UMGHelpers.{hpp,cpp}` | 纯反射驱动的 UE 4.26 `UObject`/`UFunction`/`FProperty`/`FMulticastDelegateProperty` 安全调用层 |
 | `src/KeybindRegistry.hpp` | Win32 VK 码 ↔ 规范键名 ↔ 中文键帽映射表，前台窗口判定与按键状态查询 |
 | `src/SettingsMenuInjector.{hpp,cpp}` | 引擎 Hook、`BPMV_ConfigView2` 页签与页面注入、控件渲染、按键捕获、全局热键引擎、模态弹窗管理 |
@@ -63,9 +64,8 @@ ModManagerCore::RegisterMod(std::move(def));
 ModManagerCore::ShowToast("MyCppMod 已加载");
 ```
 
-## 5. 演进路线
+## 5. 演进历程
 
-1. **已完成（v1.0 ~ v1.1）**：原生「MOD管理」页签、6 种控件（含原生 `keybind` + 全局热键引擎）、`require("ModManagerCore")` 模块化、LuaLS 类型定义、`ModCore.UI`（`Toast` / `ItemAcquired` / `Alert` / `Confirm`）、右下角重置按钮、分组默认折叠、滑块单位后缀。
-2. **第二阶段规划（v1.2）**：
-   - `ModCore.Game`：统一生命周期事件总线（`OnReady` / `OnMapChanged` / `OnBattleStart` / `OnBattleEnd` / `OnSaveLoaded`）与只读状态查询（`GetCurrentMap` / `IsFighting` / `IsInScene` / `CanSafelyInteract`）。
-   - `ModCore.Table`：`/Game/JH/Tables/*` DataTable 热修与自动快照还原 API（`Patch` / `Restore` / `RestoreAll`）。
+1. **v1.0**：原生「MOD管理」页签、5 类基础控件、JSON 持久化、Linux `xwin` 交叉编译与 Windows CI。
+2. **v1.1**：`require("ModManagerCore")` 模块化、LuaLS `---@meta` 类型声明、原版 `BPVE_InputMappingItem2` 键位控件与 C++ 全局热键引擎、`ModCore.UI`（`Toast` / `ItemAcquired` / `Alert` / `Confirm`）、右下角「重置」按钮、分组默认折叠与滑块单位后缀。
+3. **v1.2**：`ModCore.Game` 生命周期事件总线与状态缓存、`ModCore.Table` DataTable 热修与无损还原 API，以及全部 7 个实战模组重构瘦身。

@@ -72,6 +72,9 @@ namespace ModManagerCore
     local nativeUiToast = __ModCore_NativeUiToast
     local nativeUiItemAcquired = __ModCore_NativeUiItemAcquired
     local nativeUiDialog = __ModCore_NativeUiDialog
+    local nativeGameSubscribe = __ModCore_NativeGameSubscribe
+    local nativeGameUnsubscribe = __ModCore_NativeGameUnsubscribe
+    local nativeGameGetState = __ModCore_NativeGameGetState
 
     __ModCore_NativeRegister = nil
     __ModCore_NativeUnregister = nil
@@ -84,6 +87,9 @@ namespace ModManagerCore
     __ModCore_NativeUiToast = nil
     __ModCore_NativeUiItemAcquired = nil
     __ModCore_NativeUiDialog = nil
+    __ModCore_NativeGameSubscribe = nil
+    __ModCore_NativeGameUnsubscribe = nil
+    __ModCore_NativeGameGetState = nil
 
     local callbacks = {}
     local nextCallbackId = 1
@@ -169,8 +175,151 @@ namespace ModManagerCore
         end
     end
 
+    function __ModCore_InvokeGameEvent(cbId, arg1, arg2)
+        local fn = callbacks[cbId]
+        if not fn then
+            return
+        end
+        local ok, err = pcall(fn, arg1, arg2)
+        if not ok then
+            print(string.format("[ModManagerCore] Lua game event error (%s): %s\n", ownerMod, tostring(err)))
+        end
+    end
+
+    local tablePatches = {}
+    local nextPatchId = 1
+    local tableReloadHooked = false
+
+    local function findDataTable(tablePath)
+        local dt = StaticFindObject(tablePath)
+        if dt and dt:IsValid() then
+            return dt
+        end
+        local ok, loaded = pcall(LoadAsset, tablePath)
+        if ok and loaded and loaded:IsValid() then
+            return loaded
+        end
+        return nil
+    end
+
+    local function applyTablePatchNow(patch)
+        if not patch or not patch.active then
+            return true
+        end
+        local ok, done = pcall(function()
+            local dt = findDataTable(patch.tablePath)
+            if not dt then
+                return false
+            end
+
+            dt:ForEachRow(function(rowNameObj, row)
+                local rowKey = tostring(rowNameObj)
+                if patch.filter and not patch.filter(rowKey, row) then
+                    return
+                end
+                local savedRow = patch.originals[rowKey]
+                local function record(fieldName)
+                    if not savedRow then
+                        savedRow = {}
+                        patch.originals[rowKey] = savedRow
+                    end
+                    if savedRow[fieldName] == nil then
+                        savedRow[fieldName] = row[fieldName]
+                    end
+                end
+
+                if patch.fields then
+                    for fieldName, targetVal in pairs(patch.fields) do
+                        record(fieldName)
+                        if row[fieldName] ~= targetVal then
+                            row[fieldName] = targetVal
+                        end
+                    end
+                end
+                if patch.apply then
+                    patch.apply(rowKey, row, record)
+                end
+            end)
+            return true
+        end)
+        if not ok then
+            print(string.format("[ModManagerCore] Table.Patch error (%s / %s): %s\n", ownerMod, patch.tablePath, tostring(done)))
+            return false
+        end
+        return done == true
+    end
+
+    local function scheduleApplyTablePatch(patch)
+        patch.attempts = 0
+        local function tryApply()
+            if not patch.active then
+                return
+            end
+            ExecuteInGameThread(function()
+                if not patch.active then
+                    return
+                end
+                if applyTablePatchNow(patch) then
+                    return
+                end
+                patch.attempts = patch.attempts + 1
+                if patch.attempts <= 120 then
+                    ExecuteWithDelay(1000, tryApply)
+                end
+            end)
+        end
+        tryApply()
+    end
+
+    local function restoreTablePatchNow(patch)
+        if not patch then
+            return false
+        end
+        patch.active = false
+        ExecuteInGameThread(function()
+            pcall(function()
+                local dt = findDataTable(patch.tablePath)
+                if not dt then
+                    return
+                end
+                dt:ForEachRow(function(rowNameObj, row)
+                    local savedRow = patch.originals[tostring(rowNameObj)]
+                    if savedRow then
+                        for fieldName, origVal in pairs(savedRow) do
+                            row[fieldName] = origVal
+                        end
+                    end
+                end)
+            end)
+        end)
+        return true
+    end
+
+    local function ensureTableReloadHook()
+        if tableReloadHooked then
+            return
+        end
+        tableReloadHooked = true
+        local cbId = registerCallback(function()
+            for _, patch in pairs(tablePatches) do
+                if patch.active then
+                    scheduleApplyTablePatch(patch)
+                end
+            end
+        end)
+        nativeGameSubscribe(ownerMod, "SaveLoaded", cbId)
+    end
+
+    local function subscribeGameEvent(eventName, fn)
+        if type(fn) ~= "function" then
+            return 0
+        end
+        local cbId = registerCallback(fn)
+        return nativeGameSubscribe(ownerMod, eventName, cbId)
+    end
+
     local modCore = {
-        Version = "1.1.0",
+        Version = "1.2.0",
 
         Menu = {
             Register = function(schema)
@@ -295,6 +444,80 @@ namespace ModManagerCore
                 return nativeUiDialog(ownerMod, encodeJson(payload))
             end,
         },
+
+        Game = {
+            OnReady = function(fn) return subscribeGameEvent("Ready", fn) end,
+            OnMapChanged = function(fn) return subscribeGameEvent("MapChanged", fn) end,
+            OnSceneEntered = function(fn) return subscribeGameEvent("SceneEntered", fn) end,
+            OnBattleStart = function(fn) return subscribeGameEvent("BattleStart", fn) end,
+            OnBattleEnd = function(fn) return subscribeGameEvent("BattleEnd", fn) end,
+            OnSaveLoaded = function(fn) return subscribeGameEvent("SaveLoaded", fn) end,
+            Off = function(subId) return nativeGameUnsubscribe(tonumber(subId) or 0) end,
+
+            IsReady = function() return nativeGameGetState("ready") == true end,
+            GetCurrentMap = function() return tostring(nativeGameGetState("currentMap") or "") end,
+            GetWorldState = function() return tonumber(nativeGameGetState("worldState")) or 0 end,
+            IsInScene = function() return nativeGameGetState("isInScene") == true end,
+            IsFighting = function() return nativeGameGetState("isFighting") == true end,
+            CanSafelyInteract = function() return nativeGameGetState("canSafelyInteract") == true end,
+        },
+
+        Table = {
+            Patch = function(tablePath, specOrFn)
+                if type(tablePath) ~= "string" or tablePath == "" then
+                    return nil
+                end
+                ensureTableReloadHook()
+                local patch = {
+                    id = nextPatchId,
+                    tablePath = tablePath,
+                    active = true,
+                    attempts = 0,
+                    originals = {},
+                    filter = nil,
+                    fields = nil,
+                    apply = nil,
+                }
+                nextPatchId = nextPatchId + 1
+
+                if type(specOrFn) == "function" then
+                    patch.apply = specOrFn
+                elseif type(specOrFn) == "table" then
+                    if type(specOrFn.fields) == "table" or type(specOrFn.apply) == "function" or type(specOrFn.filter) == "function" then
+                        patch.filter = type(specOrFn.filter) == "function" and specOrFn.filter or nil
+                        patch.fields = type(specOrFn.fields) == "table" and specOrFn.fields or nil
+                        patch.apply = type(specOrFn.apply) == "function" and specOrFn.apply or nil
+                    else
+                        patch.fields = specOrFn
+                    end
+                else
+                    return nil
+                end
+
+                tablePatches[patch.id] = patch
+                scheduleApplyTablePatch(patch)
+                return patch.id
+            end,
+
+            Restore = function(patchId)
+                local patch = tablePatches[patchId]
+                if not patch then
+                    return false
+                end
+                tablePatches[patchId] = nil
+                return restoreTablePatchNow(patch)
+            end,
+
+            RestoreAll = function()
+                local any = false
+                for id, patch in pairs(tablePatches) do
+                    restoreTablePatchNow(patch)
+                    tablePatches[id] = nil
+                    any = true
+                end
+                return any
+            end,
+        },
     }
 
     package.preload["ModManagerCore"] = function()
@@ -348,6 +571,7 @@ end
     {
         const std::string ownerMod = Utf8::FromWide(modName);
         ConfigStore::Instance().UnregisterModsByLuaOwner(ownerMod);
+        GameEventBus::Instance().UnsubscribeAllForLuaMod(ownerMod);
 
         std::lock_guard lock{m_mutex};
         m_luaMods.erase(ownerMod);
@@ -366,6 +590,9 @@ end
         lua.register_function("__ModCore_NativeUiToast", &LuaBridge::BridgeUiToast);
         lua.register_function("__ModCore_NativeUiItemAcquired", &LuaBridge::BridgeUiItemAcquired);
         lua.register_function("__ModCore_NativeUiDialog", &LuaBridge::BridgeUiDialog);
+        lua.register_function("__ModCore_NativeGameSubscribe", &LuaBridge::BridgeGameSubscribe);
+        lua.register_function("__ModCore_NativeGameUnsubscribe", &LuaBridge::BridgeGameUnsubscribe);
+        lua.register_function("__ModCore_NativeGameGetState", &LuaBridge::BridgeGameGetState);
 
         const std::string escapedOwner = EscapeLuaString(ownerMod);
         std::string script{};
@@ -786,6 +1013,151 @@ end
                     Utf8::ToWide(e.what()));
             lua.set_bool(false);
             return 1;
+        }
+    }
+
+    auto LuaBridge::BridgeGameSubscribe(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        if (lua.get_stack_size() < 3 || !lua.is_string(1))
+        {
+            lua.set_integer(0);
+            return 1;
+        }
+        const std::string ownerMod(lua.get_string(1));
+        if (!lua.is_string(1))
+        {
+            lua.set_integer(0);
+            return 1;
+        }
+        const std::string eventName = ToLowerAscii(std::string(lua.get_string(1)));
+        const int cbId = (lua.get_stack_size() >= 1 && lua.is_number(1)) ? static_cast<int>(lua.get_integer(1)) : -1;
+
+        GameEventType type = GameEventType::Ready;
+        if (eventName == "ready")
+        {
+            type = GameEventType::Ready;
+        }
+        else if (eventName == "mapchanged")
+        {
+            type = GameEventType::MapChanged;
+        }
+        else if (eventName == "sceneentered")
+        {
+            type = GameEventType::SceneEntered;
+        }
+        else if (eventName == "battlestart")
+        {
+            type = GameEventType::BattleStart;
+        }
+        else if (eventName == "battleend")
+        {
+            type = GameEventType::BattleEnd;
+        }
+        else if (eventName == "saveloaded")
+        {
+            type = GameEventType::SaveLoaded;
+        }
+        else
+        {
+            lua.set_integer(0);
+            return 1;
+        }
+
+        const uint64_t subId = GameEventBus::Instance().SubscribeLua(type, ownerMod, cbId);
+        lua.set_integer(static_cast<int64_t>(subId));
+        return 1;
+    }
+
+    auto LuaBridge::BridgeGameUnsubscribe(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        if (lua.get_stack_size() < 1 || !lua.is_number(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const auto subId = static_cast<uint64_t>(lua.get_integer(1));
+        lua.set_bool(GameEventBus::Instance().Unsubscribe(subId));
+        return 1;
+    }
+
+    auto LuaBridge::BridgeGameGetState(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        if (lua.get_stack_size() < 1 || !lua.is_string(1))
+        {
+            lua.set_nil();
+            return 1;
+        }
+        const std::string field(lua.get_string(1));
+        const auto snap = GameEventBus::Instance().GetStateSnapshot();
+
+        if (field == "ready")
+        {
+            lua.set_bool(snap.ready);
+        }
+        else if (field == "currentMap")
+        {
+            lua.set_string(snap.currentMap.data(), snap.currentMap.size());
+        }
+        else if (field == "worldState")
+        {
+            lua.set_integer(snap.worldState);
+        }
+        else if (field == "isInScene")
+        {
+            lua.set_bool(snap.isInScene);
+        }
+        else if (field == "isFighting")
+        {
+            lua.set_bool(snap.isFighting);
+        }
+        else if (field == "canSafelyInteract")
+        {
+            lua.set_bool(snap.canSafelyInteract);
+        }
+        else
+        {
+            lua.set_nil();
+        }
+        return 1;
+    }
+
+    auto LuaBridge::DispatchGameEvent(const PendingGameEvent& ev) -> void
+    {
+        if (ev.luaCallbackRef <= 0 || ev.luaOwnerMod.empty())
+        {
+            return;
+        }
+
+        RC::LuaMadeSimple::Lua* targetLua = nullptr;
+        {
+            std::lock_guard lock{m_mutex};
+            auto it = m_luaMods.find(ev.luaOwnerMod);
+            if (it == m_luaMods.end())
+            {
+                return;
+            }
+            targetLua = it->second.hookLua ? it->second.hookLua : it->second.mainLua;
+        }
+
+        if (!targetLua)
+        {
+            return;
+        }
+
+        try
+        {
+            targetLua->prepare_function_call("__ModCore_InvokeGameEvent");
+            targetLua->set_integer(ev.luaCallbackRef);
+            targetLua->set_string(ev.arg1.data(), ev.arg1.size());
+            targetLua->set_string(ev.arg2.data(), ev.arg2.size());
+            targetLua->call_function(3, 0);
+        }
+        catch (const std::exception& e)
+        {
+            RC::Output::send<RC::LogLevel::Error>(
+                    STR("[ModManagerCore] Failed invoking game event in '{}': {}\n"),
+                    Utf8::ToWide(ev.luaOwnerMod),
+                    Utf8::ToWide(e.what()));
         }
     }
 

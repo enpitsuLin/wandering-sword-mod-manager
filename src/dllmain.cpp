@@ -16,15 +16,15 @@ namespace ModManagerCore
         ModManagerCoreMod() : RC::CppUserModBase()
         {
             ModName = STR("ModManagerCore");
-            ModVersion = STR("1.1.0");
-            ModDescription = STR("Native Settings Menu ('MOD管理'), Modular Lua API (Menu/UI) & Config Store for Wandering Sword");
+            ModVersion = STR("1.2.0");
+            ModDescription = STR("Native Settings Menu ('MOD管理'), Modular Lua API (Menu/UI/Game/Table) & Config Store for Wandering Sword");
             ModAuthors = STR("enpitsulin");
 
             const auto modsDir = std::filesystem::path(RC::UE4SSProgram::get_program().get_mods_directory());
             ConfigStore::Instance().SetBaseDirectory(modsDir / L"ModManagerCore");
 
             RC::Output::send<RC::LogLevel::Normal>(
-                    STR("[ModManagerCore] v1.1.0 initialized (root: {})\n"),
+                    STR("[ModManagerCore] v1.2.0 initialized (root: {})\n"),
                     ConfigStore::Instance().GetBaseDirectory().wstring());
         }
 

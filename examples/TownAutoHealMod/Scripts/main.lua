@@ -1,11 +1,10 @@
 -- Restores the party's health, mana and stamina upon entering a town/village,
 -- matching the effect of resting at an inn.
 
-local UEHelpers = require("UEHelpers")
 local TownMaps = require("town_maps")
 local okCore, ModCore = pcall(require, "ModManagerCore")
 if not okCore then
-    ModCore = nil
+    return
 end
 
 local MOD_ID = "TownAutoHealMod"
@@ -13,7 +12,6 @@ local MOD_TITLE = "进城自动回满"
 local MENU_ORDER = 20
 
 local OVERWORLD_LEVEL = "LV_World"
-local POLL_INTERVAL_MS = 500
 local HEAL_DELAY_MS = 1200
 local MAX_HEAL_RETRIES = 10
 
@@ -26,7 +24,6 @@ local config = {
 }
 
 local state = {
-    prevLevel = nil,
     healTicket = 0,
 }
 
@@ -51,46 +48,15 @@ local function isValid(obj)
     return ok and valid
 end
 
-local function getCurrentLevel()
-    local ok, level = pcall(function()
-        local pawn = UEHelpers.GetPlayer()
-        if not isValid(pawn) then
-            return nil
-        end
-        local fullName = pawn:GetFullName()
-        if not fullName then
-            return nil
-        end
-        return fullName:match("%.([%w_]+):PersistentLevel") or fullName:match("([%w_]+):PersistentLevel")
-    end)
-    return ok and level or nil
-end
-
-local function getManagerFuncLib()
-    local lib = StaticFindObject("/Script/JH.Default__ManagerFuncLib")
-    return isValid(lib) and lib or nil
-end
-
 local function getTeamManager()
-    local lib = getManagerFuncLib()
-    if not lib then
+    local lib = StaticFindObject("/Script/JH.Default__ManagerFuncLib")
+    if not isValid(lib) then
         return nil
     end
     local ok, mgr = pcall(function()
         return lib:GetTeamManager()
     end)
     return (ok and isValid(mgr)) and mgr or nil
-end
-
-local function isFighting()
-    local lib = getManagerFuncLib()
-    if not lib then
-        return false
-    end
-    local ok, result = pcall(function()
-        return lib:IsFighting()
-    end)
-    return ok and result == true
 end
 
 local function fillAttribute(current, maxAttr)
@@ -190,9 +156,7 @@ local function restoreParty()
     end
 
     log(string.format("restored health/mana/stamina for %d member(s)", healed))
-    if ModCore then
-        ModCore.UI.Toast("进城已自动恢复全队状态")
-    end
+    ModCore.UI.Toast("进城已自动恢复全队状态")
     return true
 end
 
@@ -200,10 +164,10 @@ local function attemptHeal(level, attempt)
     local ticket = state.healTicket
     ExecuteWithDelay(HEAL_DELAY_MS, function()
         ExecuteInGameThread(function()
-            if ticket ~= state.healTicket or getCurrentLevel() ~= level then
+            if ticket ~= state.healTicket or ModCore.Game.GetCurrentMap() ~= level then
                 return
             end
-            if isFighting() then
+            if ModCore.Game.IsFighting() then
                 if attempt < MAX_HEAL_RETRIES then
                     attemptHeal(level, attempt + 1)
                 end
@@ -216,32 +180,22 @@ local function attemptHeal(level, attempt)
     end)
 end
 
-local function pollTick()
-    ExecuteInGameThread(function()
-        local level = getCurrentLevel()
-        if level and level ~= state.prevLevel then
-            local from = state.prevLevel
-            state.prevLevel = level
-
-            if config.enabled then
-                local shouldTrigger = (config.triggerMode == TRIGGER_ANY_ENTRY) or (from == OVERWORLD_LEVEL)
-                local townName = shouldTrigger and townLevels[level] or nil
-                if townName then
-                    state.healTicket = state.healTicket + 1
-                    log(string.format("entered %s (%s) -> healing", townName, config.triggerMode))
-                    attemptHeal(level, 0)
-                end
-            end
+local function registerEvents()
+    ModCore.Game.OnMapChanged(function(newMap, oldMap)
+        if not config.enabled then
+            return
+        end
+        local shouldTrigger = (config.triggerMode == TRIGGER_ANY_ENTRY) or (oldMap == OVERWORLD_LEVEL)
+        local townName = shouldTrigger and townLevels[newMap] or nil
+        if townName then
+            state.healTicket = state.healTicket + 1
+            log(string.format("entered %s (%s) -> healing", townName, config.triggerMode))
+            attemptHeal(newMap, 0)
         end
     end)
-    ExecuteWithDelay(POLL_INTERVAL_MS, pollTick)
 end
 
 local function registerMenu()
-    if not ModCore then
-        return
-    end
-
     ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
@@ -282,7 +236,7 @@ end
 
 local function start()
     registerMenu()
-    pollTick()
+    registerEvents()
     log("loaded")
 end
 

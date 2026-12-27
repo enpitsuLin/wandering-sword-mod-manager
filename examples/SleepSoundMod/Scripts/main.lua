@@ -3,7 +3,7 @@
 local UEHelpers = require("UEHelpers")
 local okCore, ModCore = pcall(require, "ModManagerCore")
 if not okCore then
-    ModCore = nil
+    return
 end
 
 local MOD_ID = "SleepSoundMod"
@@ -11,7 +11,6 @@ local MOD_TITLE = "睡眠音效"
 local MENU_ORDER = 60
 
 local SOUND_ASSET_PATH = "/Game/Mods/MusicMod/Rooster.Rooster"
-local RETRY_INTERVAL_MS = 1000
 
 local config = {
     enabled = true,
@@ -20,6 +19,7 @@ local config = {
 
 local state = {
     envFuncLib = nil,
+    hooksInstalled = false,
     playedSleepSound = false,
 }
 
@@ -38,6 +38,15 @@ local function isValid(obj)
 end
 
 local function installHooks()
+    if state.hooksInstalled then
+        return
+    end
+    state.envFuncLib = StaticFindObject("/Script/JH.Default__EnvironmentFuncLib")
+    if not isValid(state.envFuncLib) then
+        return
+    end
+    state.hooksInstalled = true
+
     RegisterHook("/Script/JH.JHNeoUISubsystem:HideAllForSleepSystem", function()
     end, function()
         if not config.enabled then
@@ -64,9 +73,11 @@ local function installHooks()
         )
         state.playedSleepSound = true
     end)
+end
 
-    RegisterHook("/Script/JH.FightMapLoadingWidget:HandleShowSceneMapAnimalEnd", function()
-    end, function()
+local function registerEvents()
+    ModCore.Game.OnReady(installHooks)
+    ModCore.Game.OnSceneEntered(function()
         if not state.playedSleepSound then
             return
         end
@@ -79,38 +90,7 @@ local function installHooks()
     end)
 end
 
-local function initWhenReady()
-    state.envFuncLib = StaticFindObject("/Script/JH.Default__EnvironmentFuncLib")
-    if not isValid(state.envFuncLib) then
-        ExecuteWithDelay(RETRY_INTERVAL_MS * 2, initWhenReady)
-        return
-    end
-    installHooks()
-end
-
-local function waitForPlayerController(callback)
-    local ok = pcall(function()
-        return UEHelpers.GetPlayerController()
-    end)
-    if ok then
-        callback()
-        return
-    end
-
-    local preId, postId
-    preId, postId = RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
-        if preId and postId then
-            UnregisterHook("/Script/Engine.PlayerController:ClientRestart", preId, postId)
-        end
-        ExecuteWithDelay(RETRY_INTERVAL_MS, callback)
-    end)
-end
-
 local function registerMenu()
-    if not ModCore then
-        return
-    end
-
     ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
@@ -154,7 +134,7 @@ end
 
 local function start()
     registerMenu()
-    waitForPlayerController(initWhenReady)
+    registerEvents()
     log("loaded")
 end
 

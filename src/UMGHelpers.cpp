@@ -397,6 +397,41 @@ namespace ModManagerCore::UMG
         return fallback;
     }
 
+    auto GetUint8Prop(UObject* obj, std::wstring_view propName, uint8_t fallback) -> uint8_t
+    {
+        if (!IsValid(obj))
+        {
+            return fallback;
+        }
+        if (auto* ptr = obj->GetValuePtrByPropertyNameInChain<uint8_t>(propName.data()))
+        {
+            return *ptr;
+        }
+        return fallback;
+    }
+
+    auto GetBoolProp(UObject* obj, std::wstring_view propName, bool fallback) -> bool
+    {
+        if (!IsValid(obj))
+        {
+            return fallback;
+        }
+        FProperty* prop = obj->GetPropertyByNameInChain(propName.data());
+        if (!prop)
+        {
+            return fallback;
+        }
+        if (auto* boolProp = CastField<FBoolProperty>(prop))
+        {
+            return boolProp->GetPropertyValueInContainer(obj);
+        }
+        if (auto* ptr = prop->ContainerPtrToValuePtr<bool>(obj))
+        {
+            return *ptr;
+        }
+        return fallback;
+    }
+
     auto SetBoolProp(UObject* obj, std::wstring_view propName, bool value) -> bool
     {
         if (!IsValid(obj))

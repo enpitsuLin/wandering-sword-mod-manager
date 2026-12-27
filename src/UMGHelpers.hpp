@@ -45,6 +45,8 @@ namespace ModManagerCore::UMG
     // Property access helpers (reflection-based, zero hardcoded offsets)
     auto GetObjectProp(RC::Unreal::UObject* obj, std::wstring_view propName) -> RC::Unreal::UObject*;
     auto GetInt32Prop(RC::Unreal::UObject* obj, std::wstring_view propName, int32_t fallback = 0) -> int32_t;
+    auto GetUint8Prop(RC::Unreal::UObject* obj, std::wstring_view propName, uint8_t fallback = 0) -> uint8_t;
+    auto GetBoolProp(RC::Unreal::UObject* obj, std::wstring_view propName, bool fallback = false) -> bool;
     auto SetBoolProp(RC::Unreal::UObject* obj, std::wstring_view propName, bool value) -> bool;
     auto SetFTextProp(RC::Unreal::UObject* obj, std::wstring_view propName, std::wstring_view text) -> bool;
 

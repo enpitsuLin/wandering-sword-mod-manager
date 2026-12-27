@@ -92,6 +92,26 @@ namespace ModManagerCore
         std::string luaOwnerMod{};
     };
 
+    enum class GameEventType : uint8_t
+    {
+        Ready,
+        MapChanged,
+        SceneEntered,
+        BattleStart,
+        BattleEnd,
+        SaveLoaded,
+    };
+
+    struct GameStateSnapshot
+    {
+        bool ready{false};
+        std::string currentMap{};
+        int32_t worldState{0};
+        bool isInScene{false};
+        bool isFighting{false};
+        bool canSafelyInteract{false};
+    };
+
     // Public C++ API for other UE4SS C++ mods sharing the same process.
     MODMANAGERCORE_API auto RegisterMod(ModDef def) -> bool;
     MODMANAGERCORE_API auto UnregisterMod(const std::string& modId) -> bool;
@@ -107,4 +127,9 @@ namespace ModManagerCore
     MODMANAGERCORE_API auto ShowItemAcquired(int32_t itemDefId, int32_t count = 1) -> void;
     MODMANAGERCORE_API auto ShowAlert(const std::string& title, const std::string& message, std::function<void()> onClose = {}) -> void;
     MODMANAGERCORE_API auto ShowConfirm(ConfirmOptions options) -> void;
+
+    // Game lifecycle events & cached read-only state
+    MODMANAGERCORE_API auto GetGameState() -> GameStateSnapshot;
+    MODMANAGERCORE_API auto SubscribeGameEvent(GameEventType type, std::function<void(const std::string&, const std::string&)> callback) -> uint64_t;
+    MODMANAGERCORE_API auto UnsubscribeGameEvent(uint64_t subscriptionId) -> bool;
 } // namespace ModManagerCore

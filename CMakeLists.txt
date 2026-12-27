@@ -34,6 +34,7 @@ FetchContent_MakeAvailable(nlohmann_json)
 add_library(ModManagerCore SHARED
     src/dllmain.cpp
     src/ConfigStore.cpp
+    src/GameEventBus.cpp
     src/UMGHelpers.cpp
     src/SettingsMenuInjector.cpp
     src/LuaBridge.cpp

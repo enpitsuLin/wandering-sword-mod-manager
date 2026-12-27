@@ -2,7 +2,7 @@
 
 local okCore, ModCore = pcall(require, "ModManagerCore")
 if not okCore then
-    ModCore = nil
+    return
 end
 
 local MOD_ID = "CourierStationMod"
@@ -10,8 +10,6 @@ local MOD_TITLE = "驿站快捷与免费"
 local MENU_ORDER = 30
 
 local TABLE_PATH = "/Game/JH/Tables/CourierStation.CourierStation"
-local MAX_APPLY_ATTEMPTS = 120
-local RETRY_INTERVAL_MS = 1000
 
 local config = {
     hotkeyEnabled = true,
@@ -20,8 +18,7 @@ local config = {
 }
 
 local state = {
-    applyAttempts = 0,
-    originalPrices = {},
+    pricePatchId = nil,
 }
 
 local function log(message)
@@ -38,68 +35,21 @@ local function isValid(obj)
     return ok and valid
 end
 
-local function findCourierTable()
-    local dt = StaticFindObject(TABLE_PATH)
-    if isValid(dt) then
-        return dt
+local function syncFreeTravelPatch()
+    if config.freeTravel then
+        if not state.pricePatchId then
+            state.pricePatchId = ModCore.Table.Patch(TABLE_PATH, { Price = 0 })
+            log("free courier travel patch enabled")
+        end
+    elseif state.pricePatchId then
+        ModCore.Table.Restore(state.pricePatchId)
+        state.pricePatchId = nil
+        log("free courier travel patch restored")
     end
-    local ok, loaded = pcall(LoadAsset, TABLE_PATH)
-    if ok and isValid(loaded) then
-        return loaded
-    end
-    return nil
-end
-
-local function applyCourierPrices()
-    local ok, result = pcall(function()
-        local dt = findCourierTable()
-        if not dt then
-            return false
-        end
-
-        local rows = 0
-        local changed = 0
-        dt:ForEachRow(function(name, row)
-            rows = rows + 1
-            local key = tostring(name)
-            if state.originalPrices[key] == nil then
-                state.originalPrices[key] = row.Price
-            end
-            local targetPrice = config.freeTravel and 0 or (state.originalPrices[key] or row.Price)
-            if row.Price ~= targetPrice then
-                row.Price = targetPrice
-                changed = changed + 1
-            end
-        end)
-
-        if changed > 0 then
-            log(string.format("%s price on %d/%d courier stations", config.freeTravel and "zeroed" or "restored", changed, rows))
-        end
-        return true
-    end)
-
-    if not ok then
-        log("applyCourierPrices error: " .. tostring(result))
-        return false
-    end
-    return result
-end
-
-local function applyWhenReady()
-    ExecuteInGameThread(function()
-        if applyCourierPrices() then
-            return
-        end
-        state.applyAttempts = state.applyAttempts + 1
-        if state.applyAttempts <= MAX_APPLY_ATTEMPTS then
-            ExecuteWithDelay(RETRY_INTERVAL_MS, applyWhenReady)
-        end
-    end)
 end
 
 local function openCourierUI()
     local ok, err = pcall(function()
-        applyCourierPrices()
         local subsystem = StaticFindObject("/Script/JH.Default__JHNeoUISubsystem")
         if isValid(subsystem) then
             subsystem:OpenCourierStation(0)
@@ -113,29 +63,7 @@ local function openCourierUI()
     end
 end
 
-local function installHooks()
-    -- Fallback to static F2 keybind only when ModManagerCore is not installed.
-    if not ModCore then
-        if not IsKeyBindRegistered(Key.F2) then
-            RegisterKeyBind(Key.F2, function()
-                ExecuteInGameThread(openCourierUI)
-            end)
-            log("fallback F2 keybind registered")
-        end
-    end
-
-    RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
-    end, function()
-        state.applyAttempts = 0
-        applyWhenReady()
-    end)
-end
-
 local function registerMenu()
-    if not ModCore then
-        return
-    end
-
     ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
@@ -176,7 +104,7 @@ local function registerMenu()
                         default = config.freeTravel,
                         onChange = function(val)
                             config.freeTravel = val == true
-                            applyCourierPrices()
+                            syncFreeTravelPatch()
                         end,
                     },
                 },
@@ -192,8 +120,7 @@ end
 
 local function start()
     registerMenu()
-    installHooks()
-    applyWhenReady()
+    syncFreeTravelPatch()
     log("loaded")
 end
 

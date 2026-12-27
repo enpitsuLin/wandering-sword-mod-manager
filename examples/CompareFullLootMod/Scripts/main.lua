@@ -1,17 +1,14 @@
 -- Grants every item in an NPC's private bag upon winning a sparring match
 -- and updates both the loot summary popup and side item notifications.
 
-local UEHelpers = require("UEHelpers")
 local okCore, ModCore = pcall(require, "ModManagerCore")
 if not okCore then
-    ModCore = nil
+    return
 end
 
 local MOD_ID = "CompareFullLootMod"
 local MOD_TITLE = "切磋全掉落"
 local MENU_ORDER = 50
-
-local RETRY_INTERVAL_MS = 1000
 
 local config = {
     enabled = true,
@@ -22,6 +19,7 @@ local state = {
     npcFuncLib = nil,
     managerFuncLib = nil,
     itemFuncLib = nil,
+    hooksInstalled = false,
     preRollEntries = nil,
     pendingRewardEntries = nil,
 }
@@ -136,32 +134,18 @@ local function overwriteItemSpecs(itemSpecs, entries)
     return true
 end
 
-local function showItemPopups(entries)
-    if not entries or #entries == 0 then
-        return
-    end
-
-    if ModCore then
-        for _, entry in ipairs(entries) do
-            ModCore.UI.ItemAcquired(entry.ItemDefId, entry.Num or 1)
-        end
-        return
-    end
-
-    local popupVM = FindFirstOf("JHNeoUICommonPopupMsgVM")
-    if not isValid(popupVM) then
-        log("JHNeoUICommonPopupMsgVM not found, skipping side popups")
-        return
-    end
-
-    for _, entry in ipairs(entries) do
-        pcall(function()
-            popupVM:Show_ItemAcquiredByItem(entry.ItemDefId, entry.Num or 1)
-        end)
-    end
-end
-
 local function installHooks()
+    if state.hooksInstalled then
+        return
+    end
+    state.npcFuncLib = StaticFindObject("/Script/JH.Default__NPCFuncLib")
+    state.managerFuncLib = StaticFindObject("/Script/JH.Default__ManagerFuncLib")
+    state.itemFuncLib = StaticFindObject("/Script/JH.Default__ItemFuncLib")
+    if not isValid(state.npcFuncLib) or not isValid(state.managerFuncLib) or not isValid(state.itemFuncLib) then
+        return
+    end
+    state.hooksInstalled = true
+
     RegisterHook("/Script/JH.CompareSystem:RollItemAndDlgs", function(_, npcIdParam)
         if not config.enabled then
             state.preRollEntries = nil
@@ -205,7 +189,9 @@ local function installHooks()
         if config.showPopup and #remainingItems > 0 then
             local popupEntries = mergeEntriesByDefId(remainingItems)
             ExecuteWithDelay(100, function()
-                showItemPopups(popupEntries)
+                for _, entry in ipairs(popupEntries) do
+                    ModCore.UI.ItemAcquired(entry.ItemDefId, entry.Num or 1)
+                end
             end)
         end
     end)
@@ -218,41 +204,7 @@ local function installHooks()
     end)
 end
 
-local function initWhenReady()
-    state.npcFuncLib = StaticFindObject("/Script/JH.Default__NPCFuncLib")
-    state.managerFuncLib = StaticFindObject("/Script/JH.Default__ManagerFuncLib")
-    state.itemFuncLib = StaticFindObject("/Script/JH.Default__ItemFuncLib")
-
-    if not isValid(state.npcFuncLib) or not isValid(state.managerFuncLib) or not isValid(state.itemFuncLib) then
-        ExecuteWithDelay(RETRY_INTERVAL_MS * 2, initWhenReady)
-        return
-    end
-    installHooks()
-end
-
-local function waitForPlayerController(callback)
-    local ok = pcall(function()
-        return UEHelpers.GetPlayerController()
-    end)
-    if ok then
-        callback()
-        return
-    end
-
-    local preId, postId
-    preId, postId = RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
-        if preId and postId then
-            UnregisterHook("/Script/Engine.PlayerController:ClientRestart", preId, postId)
-        end
-        ExecuteWithDelay(RETRY_INTERVAL_MS, callback)
-    end)
-end
-
 local function registerMenu()
-    if not ModCore then
-        return
-    end
-
     ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
@@ -292,7 +244,7 @@ end
 
 local function start()
     registerMenu()
-    waitForPlayerController(initWhenReady)
+    ModCore.Game.OnReady(installHooks)
     log("loaded")
 end
 

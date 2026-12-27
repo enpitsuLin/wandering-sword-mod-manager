@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ConfigStore.hpp"
+#include "GameEventBus.hpp"
 
 #include <LuaMadeSimple/LuaMadeSimple.hpp>
 #include <String/StringType.hpp>
@@ -30,6 +31,7 @@ namespace ModManagerCore
 
         // Must be called on the GameThread
         auto DispatchLuaCallback(const PendingCallback& cb) -> void;
+        auto DispatchGameEvent(const PendingGameEvent& ev) -> void;
 
       private:
         struct LuaModBinding
@@ -53,6 +55,9 @@ namespace ModManagerCore
         static auto BridgeUiToast(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeUiItemAcquired(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeUiDialog(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeGameSubscribe(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeGameUnsubscribe(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeGameGetState(const RC::LuaMadeSimple::Lua& lua) -> int;
 
         static auto PushSettingValue(const RC::LuaMadeSimple::Lua& lua, const SettingValue& val) -> void;
         static auto ReadSettingValue(const RC::LuaMadeSimple::Lua& lua) -> SettingValue;

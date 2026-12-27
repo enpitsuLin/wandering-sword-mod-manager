@@ -118,14 +118,103 @@ function UI.Alert(title, message, onClose) end
 ---@return boolean
 function UI.Confirm(options) end
 
+---@class ModCoreGameModule
+local Game = {}
+
+---核心 FuncLib 与 PlayerController 就绪时触发（若已就绪则立即补发）
+---@param fn fun(currentMap: string)
+---@return integer subId
+function Game.OnReady(fn) end
+
+---关卡切换时触发
+---@param fn fun(newMap: string, oldMap: string)
+---@return integer subId
+function Game.OnMapChanged(fn) end
+
+---场景加载/过图黑屏动画结束时触发
+---@param fn fun(currentMap: string)
+---@return integer subId
+function Game.OnSceneEntered(fn) end
+
+---进入战斗时触发
+---@param fn fun(currentMap: string)
+---@return integer subId
+function Game.OnBattleStart(fn) end
+
+---离开战斗时触发
+---@param fn fun(currentMap: string)
+---@return integer subId
+function Game.OnBattleEnd(fn) end
+
+---读档或角色重置（ClientRestart）时触发
+---@param fn fun(currentMap: string)
+---@return integer subId
+function Game.OnSaveLoaded(fn) end
+
+---手动取消指定事件订阅
+---@param subId integer
+---@return boolean
+function Game.Off(subId) end
+
+---核心游戏管理器是否已就绪
+---@return boolean
+function Game.IsReady() end
+
+---获取当前关卡名（如 "LV_World" / "LV_NewGame"）
+---@return string
+function Game.GetCurrentMap() end
+
+---获取当前 EWorldStateType 数值（1 = Scene）
+---@return integer
+function Game.GetWorldState() end
+
+---当前是否处于自由探索场景态
+---@return boolean
+function Game.IsInScene() end
+
+---当前是否正在战斗中
+---@return boolean
+function Game.IsFighting() end
+
+---当前是否处于安全可交互/可存档的场景态
+---@return boolean
+function Game.CanSafelyInteract() end
+
+---@class ModCoreTablePatchSpec
+---@field filter? fun(rowName: string, row: any): boolean 可选行过滤器
+---@field fields? table<string, any> 要覆盖的字段表（自动记录原值）
+---@field apply? fun(rowName: string, row: any, record: fun(fieldName: string)) 自定义逐行修补函数
+
+---@class ModCoreTableModule
+local Table = {}
+
+---热修 UDataTable：自动等待表加载、自动备份改前原值、读档后自动重应用
+---@param tablePath string 资产路径，如 "/Game/JH/Tables/CourierStation.CourierStation"
+---@param specOrFn table<string, any> | ModCoreTablePatchSpec | fun(rowName: string, row: any, record: fun(fieldName: string))
+---@return integer|nil patchId
+function Table.Patch(tablePath, specOrFn) end
+
+---按原值快照无损还原指定补丁并停止自动重应用
+---@param patchId integer
+---@return boolean
+function Table.Restore(patchId) end
+
+---还原当前 Mod 注册的全部 DataTable 补丁
+---@return boolean
+function Table.RestoreAll() end
+
 ---@class ModManagerCoreModule
 ---@field Version string 模块版本号
 ---@field Menu ModCoreMenuModule 设置菜单与持久化配置 API
 ---@field UI ModCoreUIModule 原版风格提示与弹窗 API
+---@field Game ModCoreGameModule 生命周期事件总线与只读状态查询 API
+---@field Table ModCoreTableModule DataTable 热修与无损还原 API
 local ModManagerCore = {
-    Version = "1.1.0",
+    Version = "1.2.0",
     Menu = Menu,
     UI = UI,
+    Game = Game,
+    Table = Table,
 }
 
 return ModManagerCore

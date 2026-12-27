@@ -1,6 +1,6 @@
 # Lua 模组开发指南与 API 参考
 
-面向基于 **ModManagerCore v1.1.0** 开发《逸剑风云决》Lua 模组的作者。
+面向基于 **ModManagerCore v1.2.0** 开发《逸剑风云决》Lua 模组的作者。
 
 ## 1. 快速上手
 
@@ -175,7 +175,61 @@ registerMenu()
 
 ---
 
-## 4. 持久化与热重载
+## 4. `ModCore.Game` API（生命周期事件与状态查询）
+
+告别每个 Mod 手写 `waitForPlayerController` 轮询或定时查关卡名。所有事件回调在 `GameThread` 执行，并在 Lua Mod 卸载/热重载时自动取消订阅。
+
+### 4.1 事件订阅
+
+| 方法 | 触发时机与参数 |
+|---|---|
+| `ModCore.Game.OnReady(fn(currentMap)) -> subId` | `PlayerController` 与核心 `FuncLib` 全部就绪时触发（若已就绪则立即补发） |
+| `ModCore.Game.OnMapChanged(fn(newMap, oldMap)) -> subId` | 关卡切换时触发（例如 `"LV_WuDang", "LV_World"`） |
+| `ModCore.Game.OnSceneEntered(fn(currentMap)) -> subId` | 场景过图黑屏动画结束（`HandleShowSceneMapAnimalEnd`）时触发 |
+| `ModCore.Game.OnBattleStart(fn(currentMap)) -> subId` | 进入战斗（`bIsFighting` 变为 `true`）时触发 |
+| `ModCore.Game.OnBattleEnd(fn(currentMap)) -> subId` | 离开战斗（`bIsFighting` 变为 `false`）时触发 |
+| `ModCore.Game.OnSaveLoaded(fn(currentMap)) -> subId` | 读档或角色重建（`PlayerController:ClientRestart`）时触发 |
+| `ModCore.Game.Off(subId) -> boolean` | 手动取消指定订阅 |
+
+### 4.2 高频只读状态查询（C++ 缓存快照，线程安全）
+
+1. `ModCore.Game.IsReady() -> boolean`
+2. `ModCore.Game.GetCurrentMap() -> string`
+3. `ModCore.Game.GetWorldState() -> integer`（`1 = Scene`, `3 = Fighting`, `8 = GameSystemActived`）
+4. `ModCore.Game.IsInScene() -> boolean`
+5. `ModCore.Game.IsFighting() -> boolean`
+6. `ModCore.Game.CanSafelyInteract() -> boolean`（场景态且非战斗、非禁用移动、非大地图打开）
+
+---
+
+## 5. `ModCore.Table` API（DataTable 热修与无损还原）
+
+专为《逸剑风云决》大量 `/Game/JH/Tables/*` 数据表设计：自动等待表加载、自动备份改前原值、读档后自动重应用，并支持随时一键无损还原。
+
+```lua
+-- 1. 简写：把整张表的指定字段改为目标值（自动备份原值）
+local patchId = ModCore.Table.Patch("/Game/JH/Tables/CourierStation.CourierStation", {
+    Price = 0,
+})
+
+-- 2. 按行过滤 + 自定义修改（调用 record(fieldName) 即可让框架记录原值）
+local customId = ModCore.Table.Patch("/Game/JH/Tables/SomeTable.SomeTable", {
+    filter = function(rowName, row) return row.Price > 0 end,
+    apply = function(rowName, row, record)
+        record("Price")
+        row.Price = math.floor(row.Price * 0.5)
+    end,
+})
+
+-- 3. 开关关闭时无损还原原版数值
+ModCore.Table.Restore(patchId)
+-- 或一键还原当前 Mod 的所有表补丁
+ModCore.Table.RestoreAll()
+```
+
+---
+
+## 6. 持久化与热重载
 
 1. **配置落盘路径**：`Mods/ModManagerCore/configs/<id>.json`（采用临时文件原子替换写入，防止损坏）。
 2. **配置优先级**：`ModCore.Menu.Register` 时先应用代码中的 `default`，再用磁盘 JSON 中的合法字段覆盖，并按控件类型自动钳制范围/步进。

@@ -1,13 +1,13 @@
 # ModManagerCore
 
-面向《逸剑风云决》（*Wandering Sword* / UE 4.26.2 + UE4SS v4.0.0）的 **UE4SS C++ 底层 MOD 框架**（`v1.1.0`）。
+面向《逸剑风云决》（*Wandering Sword* / UE 4.26.2 + UE4SS v4.0.0）的 **UE4SS C++ 底层 MOD 框架**（`v1.2.0`）。
 
 ## 核心能力
 
 1. **原生设置页无缝注入**：在游戏设置菜单（`BPMV_ConfigView2`）注入「**MOD管理**」页签（自定义齿轮图标）、折叠分组与右下角「重置」按钮，交互与视觉风格同原版一致。
-2. **模块化 Lua API**：通过 `local ModCore = require("ModManagerCore")` 提供 `ModCore.Menu` 与 `ModCore.UI`，零全局污染，附带完整 LuaLS 自动补全类型文件（`types/ModManagerCore.lua`），支持 `Ctrl+R` 热重载自动清理。
+2. **模块化 Lua API**：通过 `local ModCore = require("ModManagerCore")` 提供 `Menu` / `UI` / `Game` / `Table` 四个子模块，零全局污染，附带完整 LuaLS 自动补全类型文件（`types/ModManagerCore.lua`），支持 `Ctrl+R` 热重载自动清理。
 3. **内置控件与引擎能力**：支持 `toggle`、`select`、`slider`（带单位后缀）、`keybind`（原版样式改键 + C++ 全局热键引擎）、`button`、`info`，以及 `Toast` / `ItemAcquired` / `Alert` / `Confirm` 原版 UI 提示与弹窗。
-4. **自动 JSON 持久化**：按 Mod 独立保存至 `Mods/ModManagerCore/configs/<modId>.json`，支持一键恢复默认。
+4. **生命周期事件与数据表热修**：提供 `ModCore.Game` 统一事件总线（过图/场景/战斗/读档）与 `ModCore.Table` DataTable 热修与无损还原，大幅减少 Mod 样板代码。
 
 ## 文档导航
 

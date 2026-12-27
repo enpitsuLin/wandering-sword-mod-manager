@@ -1,4 +1,5 @@
 #include "SettingsMenuInjector.hpp"
+#include "GameEventBus.hpp"
 #include "KeybindRegistry.hpp"
 #include "LuaBridge.hpp"
 #include "UMGHelpers.hpp"
@@ -244,6 +245,8 @@ namespace ModManagerCore
             return;
         }
 
+        GameEventBus::Instance().OnProcessEventPost(context, function);
+
         static const FName establishTabBtnsName(STR("EstablishTabBtns"), FNAME_Add);
         static const FName syncTabIndexName(STR("EVT_SyncTabIndex"), FNAME_Add);
         static const FName visualShowName(STR("EVT_VisualShow"), FNAME_Add);
@@ -304,9 +307,23 @@ namespace ModManagerCore
 
     auto SettingsMenuInjector::OnEngineTick() -> void
     {
-        // 1. Dispatch pending Lua/C++ callbacks & UI commands safely on the GameThread
+        // 1. Update GameEventBus snapshot and dispatch pending callbacks / game events / UI commands on GameThread
+        GameEventBus::Instance().OnEngineTick();
         ProcessUiCommands();
         PollActiveDialog();
+
+        auto gameEvents = GameEventBus::Instance().DrainPendingEvents();
+        for (const auto& ev : gameEvents)
+        {
+            if (ev.cppCallback)
+            {
+                ev.cppCallback(ev.arg1, ev.arg2);
+            }
+            if (ev.luaCallbackRef > 0)
+            {
+                LuaBridge::Instance().DispatchGameEvent(ev);
+            }
+        }
 
         auto callbacks = ConfigStore::Instance().DrainPendingCallbacks();
         for (const auto& cb : callbacks)

@@ -1,25 +1,19 @@
 -- Triggers the game's built-in auto-save after transitioning to a new scene map.
 
-local UEHelpers = require("UEHelpers")
 local okCore, ModCore = pcall(require, "ModManagerCore")
 if not okCore then
-    ModCore = nil
+    return
 end
 
 local MOD_ID = "AutoSaveMod"
 local MOD_TITLE = "过图自动存档"
 local MENU_ORDER = 40
 
-local RETRY_INTERVAL_MS = 1000
-
-local WORLD_STATE_SCENE = 1
-
 local config = {
     enabled = true,
 }
 
 local state = {
-    managerFuncLib = nil,
     pendingSave = false,
 }
 
@@ -37,52 +31,38 @@ local function isValid(obj)
     return ok and valid
 end
 
-local function canSaveNow(gameInstance)
-    if not isValid(gameInstance) then
-        return false, "game instance invalid"
-    end
-    if gameInstance.WorldStateType ~= WORLD_STATE_SCENE then
-        return false, "world state = " .. tostring(gameInstance.WorldStateType)
-    end
-    if gameInstance.bDisableInputMove then
-        return false, "input move disabled"
-    end
-    if gameInstance.bIsFighting then
-        return false, "fighting"
-    end
-    if gameInstance.bWorldMapOpening then
-        return false, "world map opening"
-    end
-    return true, "ok"
-end
-
 local function tryAutoSave()
-    if not isValid(state.managerFuncLib) then
-        return false
-    end
-    local world = UEHelpers.GetWorld()
-    local gameInstance = isValid(world) and world.OwningGameInstance or nil
-    local ok, reason = canSaveNow(gameInstance)
-    if not ok then
-        log("auto save skipped: " .. tostring(reason))
+    if not ModCore.Game.CanSafelyInteract() then
+        log("auto save skipped: game state not safe")
         return false
     end
 
-    local saveManager = state.managerFuncLib:GetSaveManager()
+    local managerFuncLib = StaticFindObject("/Script/JH.Default__ManagerFuncLib")
+    if not isValid(managerFuncLib) then
+        return false
+    end
+
+    local saveManager = managerFuncLib:GetSaveManager()
     if isValid(saveManager) then
         saveManager:AutoSave()
         log("auto save succeeded")
-        if ModCore then
-            ModCore.UI.Toast("过图自动存档成功")
-        end
+        ModCore.UI.Toast("过图自动存档成功")
         return true
     end
     return false
 end
 
-local function installHooks()
-    RegisterHook("/Script/JH.FightMapLoadingWidget:HandleShowSceneMapAnimalEnd", function()
-    end, function()
+local function registerEvents()
+    ModCore.Game.OnMapChanged(function(newMap)
+        if not config.enabled then
+            return
+        end
+        if newMap ~= "" and not string.find(newMap, "NewGame", 1, true) then
+            state.pendingSave = true
+        end
+    end)
+
+    ModCore.Game.OnSceneEntered(function()
         if not config.enabled then
             state.pendingSave = false
             return
@@ -92,50 +72,9 @@ local function installHooks()
             tryAutoSave()
         end
     end)
-
-    RegisterLoadMapPostHook(function(_, worldParam)
-        if not config.enabled then
-            return
-        end
-        local mapName = tostring(worldParam:get():GetFullName())
-        if not string.find(mapName, "NewGame", 1, true) then
-            state.pendingSave = true
-        end
-    end)
-end
-
-local function initWhenReady()
-    state.managerFuncLib = StaticFindObject("/Script/JH.Default__ManagerFuncLib")
-    if not isValid(state.managerFuncLib) then
-        ExecuteWithDelay(RETRY_INTERVAL_MS * 2, initWhenReady)
-        return
-    end
-    installHooks()
-end
-
-local function waitForPlayerController(callback)
-    local ok = pcall(function()
-        return UEHelpers.GetPlayerController()
-    end)
-    if ok then
-        callback()
-        return
-    end
-
-    local preId, postId
-    preId, postId = RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
-        if preId and postId then
-            UnregisterHook("/Script/Engine.PlayerController:ClientRestart", preId, postId)
-        end
-        ExecuteWithDelay(RETRY_INTERVAL_MS, callback)
-    end)
 end
 
 local function registerMenu()
-    if not ModCore then
-        return
-    end
-
     ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
@@ -163,7 +102,7 @@ end
 
 local function start()
     registerMenu()
-    waitForPlayerController(initWhenReady)
+    registerEvents()
     log("loaded")
 end
 
