@@ -124,7 +124,7 @@ namespace ModManagerCore
 
     // Native UI API (thread-safe, executed on the GameThread)
     // `color` accepts semantic names ("white", "gold", "green", "red", "orange", "cyan", "blue", "purple") or "#RRGGBB"/"#RRGGBBAA".
-    // Inline color tags are also supported inside `text`, e.g. "已恢复<green>气血</>与<#FFD700>精力</>".
+    // Inline color tags are also supported inside `text`, e.g. "已恢复<color=green>气血</color>与<color=#FFD700>精力</color>".
     MODMANAGERCORE_API auto ShowNotify(const std::string& text, const std::string& color = {}, int32_t colorIndex = 0) -> void;
     MODMANAGERCORE_API auto ShowAnnounce(const std::string& text, const std::string& color = {}) -> void;
     MODMANAGERCORE_API auto ShowItemAcquired(int32_t itemDefId, int32_t count = 1) -> void;

@@ -193,6 +193,113 @@ namespace ModManagerCore
             std::vector<RichTextSpan> spans{};
         };
 
+        auto DecodeXmlEntities(std::wstring_view text) -> std::wstring
+        {
+            std::wstring out{};
+            out.reserve(text.size());
+            size_t i = 0;
+            while (i < text.size())
+            {
+                if (text[i] == L'&')
+                {
+                    if (text.substr(i, 4) == L"&lt;")
+                    {
+                        out.push_back(L'<');
+                        i += 4;
+                        continue;
+                    }
+                    if (text.substr(i, 4) == L"&gt;")
+                    {
+                        out.push_back(L'>');
+                        i += 4;
+                        continue;
+                    }
+                    if (text.substr(i, 5) == L"&amp;")
+                    {
+                        out.push_back(L'&');
+                        i += 5;
+                        continue;
+                    }
+                    if (text.substr(i, 6) == L"&quot;")
+                    {
+                        out.push_back(L'"');
+                        i += 6;
+                        continue;
+                    }
+                }
+                out.push_back(text[i]);
+                ++i;
+            }
+            return out;
+        }
+
+        // Parse <color=green>, <color=#FFD866>, or <color="green">
+        auto TryParseColorTag(std::wstring_view tagInner, std::string& outColor) -> bool
+        {
+            auto isSpace = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; };
+            auto lowerAscii = [](wchar_t c) -> wchar_t {
+                return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c;
+            };
+
+            size_t pos = 0;
+            while (pos < tagInner.size() && isSpace(tagInner[pos])) ++pos;
+
+            if (pos + 5 > tagInner.size()) return false;
+            if (lowerAscii(tagInner[pos]) != L'c' || lowerAscii(tagInner[pos + 1]) != L'o' ||
+                lowerAscii(tagInner[pos + 2]) != L'l' || lowerAscii(tagInner[pos + 3]) != L'o' ||
+                lowerAscii(tagInner[pos + 4]) != L'r')
+            {
+                return false;
+            }
+            pos += 5;
+
+            while (pos < tagInner.size() && isSpace(tagInner[pos])) ++pos;
+            if (pos >= tagInner.size() || tagInner[pos] != L'=') return false;
+            ++pos;
+            while (pos < tagInner.size() && isSpace(tagInner[pos])) ++pos;
+
+            size_t end = tagInner.size();
+            while (end > pos && isSpace(tagInner[end - 1])) --end;
+            if (end <= pos) return false;
+
+            // Allow optional surrounding quotes: <color=red> or <color="red">
+            if (end - pos >= 2 && ((tagInner[pos] == L'"' && tagInner[end - 1] == L'"') ||
+                                   (tagInner[pos] == L'\'' && tagInner[end - 1] == L'\'')))
+            {
+                ++pos;
+                --end;
+            }
+            if (end <= pos) return false;
+
+            const std::wstring_view valW = tagInner.substr(pos, end - pos);
+            std::string ascii{};
+            ascii.reserve(valW.size());
+            for (const wchar_t ch : valW)
+            {
+                if (ch > 0x7F) return false;
+                ascii.push_back(static_cast<char>(ch));
+            }
+            outColor = std::move(ascii);
+            return true;
+        }
+
+        auto IsColorClosingTag(std::wstring_view tagInner) -> bool
+        {
+            auto isSpace = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; };
+            auto lowerAscii = [](wchar_t c) -> wchar_t {
+                return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c;
+            };
+            size_t start = 0;
+            while (start < tagInner.size() && isSpace(tagInner[start])) ++start;
+            size_t end = tagInner.size();
+            while (end > start && isSpace(tagInner[end - 1])) --end;
+            const std::wstring_view trimmed = tagInner.substr(start, end - start);
+            if (trimmed.size() != 6 || trimmed[0] != L'/') return false;
+            return lowerAscii(trimmed[1]) == L'c' && lowerAscii(trimmed[2]) == L'o' &&
+                   lowerAscii(trimmed[3]) == L'l' && lowerAscii(trimmed[4]) == L'o' &&
+                   lowerAscii(trimmed[5]) == L'r';
+        }
+
         auto ParseRichText(std::wstring_view raw) -> ParsedRichText
         {
             ParsedRichText out{};
@@ -203,7 +310,7 @@ namespace ModManagerCore
                 if (!buffer.empty())
                 {
                     RichTextSpan span{};
-                    span.text = std::move(buffer);
+                    span.text = DecodeXmlEntities(buffer);
                     if (!colorStack.empty())
                     {
                         span.color = colorStack.back();
@@ -219,12 +326,11 @@ namespace ModManagerCore
                 if (raw[i] == L'<')
                 {
                     const size_t closePos = raw.find(L'>', i + 1);
-                    if (closePos != std::wstring_view::npos && closePos > i + 1 && (closePos - i) <= 24)
+                    if (closePos != std::wstring_view::npos && closePos > i + 1 && (closePos - i) <= 48)
                     {
-                        const std::wstring_view tagW = raw.substr(i + 1, closePos - i - 1);
-                        if (tagW[0] == L'/')
+                        const std::wstring_view tagInner = raw.substr(i + 1, closePos - i - 1);
+                        if (IsColorClosingTag(tagInner))
                         {
-                            // Closing tag: </> or </gold> or </color>
                             flush();
                             if (!colorStack.empty())
                             {
@@ -235,22 +341,10 @@ namespace ModManagerCore
                             continue;
                         }
 
-                        // ASCII color name or #RRGGBB / #RRGGBBAA
-                        bool allAscii = true;
-                        std::string tagAscii{};
-                        tagAscii.reserve(tagW.size());
-                        for (const wchar_t ch : tagW)
+                        std::string colorAttr{};
+                        if (TryParseColorTag(tagInner, colorAttr))
                         {
-                            if (ch > 0x7F)
-                            {
-                                allAscii = false;
-                                break;
-                            }
-                            tagAscii.push_back(static_cast<char>(ch));
-                        }
-                        if (allAscii)
-                        {
-                            if (auto parsedColor = ParseColorString(tagAscii); parsedColor.has_value())
+                            if (auto parsedColor = ParseColorString(colorAttr); parsedColor.has_value())
                             {
                                 flush();
                                 colorStack.push_back(*parsedColor);
@@ -268,50 +362,56 @@ namespace ModManagerCore
             return out;
         }
 
-        // Translate our semantic tags (<red>, <green>, <gold>, <blue>, <orange>, <purple>, </xxx>)
-        // into native RichTextStyle-16 tags (<R>, <G>, <Y>, <B>, <DY>, <P>, </>) for Alert/Confirm TXT_Desc.
+        // Translate <color=...>...</color> tags into native RichTextStyle-16
+        // tags (<R>, <G>, <Y>, <B>, <DY>, <P>, </>) for Alert/Confirm TXT_Desc.
         auto TranslateToNativeRichText(const std::string& raw) -> std::string
         {
-            std::string out{};
-            out.reserve(raw.size() + 16);
+            const std::wstring wide = Utf8::ToWide(raw);
+            std::wstring out{};
+            out.reserve(wide.size() + 16);
+
             size_t i = 0;
-            while (i < raw.size())
+            while (i < wide.size())
             {
-                if (raw[i] == '<')
+                if (wide[i] == L'<')
                 {
-                    const size_t closePos = raw.find('>', i + 1);
-                    if (closePos != std::string::npos && closePos > i + 1 && (closePos - i) <= 24)
+                    const size_t closePos = wide.find(L'>', i + 1);
+                    if (closePos != std::wstring::npos && closePos > i + 1 && (closePos - i) <= 48)
                     {
-                        std::string tag = raw.substr(i + 1, closePos - i - 1);
-                        if (!tag.empty() && tag[0] == '/')
+                        const std::wstring_view tagInner = std::wstring_view(wide).substr(i + 1, closePos - i - 1);
+                        if (IsColorClosingTag(tagInner))
                         {
-                            out.append("</>");
+                            out.append(L"</>");
                             i = closePos + 1;
                             continue;
                         }
-                        std::string lower = tag;
-                        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                        const char* mapped = nullptr;
-                        if (lower == "red" || lower == "error" || lower == "danger") mapped = "R";
-                        else if (lower == "green" || lower == "success") mapped = "G";
-                        else if (lower == "blue" || lower == "cyan" || lower == "info") mapped = "B";
-                        else if (lower == "gold" || lower == "yellow") mapped = "Y";
-                        else if (lower == "orange" || lower == "warning") mapped = "DY";
-                        else if (lower == "purple" || lower == "epic") mapped = "P";
-                        if (mapped)
+                        std::string colorAttr{};
+                        if (TryParseColorTag(tagInner, colorAttr))
                         {
-                            out.push_back('<');
-                            out.append(mapped);
-                            out.push_back('>');
-                            i = closePos + 1;
-                            continue;
+                            std::string lower = colorAttr;
+                            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                            const wchar_t* mapped = nullptr;
+                            if (lower == "red" || lower == "error" || lower == "danger") mapped = L"R";
+                            else if (lower == "green" || lower == "success") mapped = L"G";
+                            else if (lower == "blue" || lower == "cyan" || lower == "info") mapped = L"B";
+                            else if (lower == "gold" || lower == "yellow") mapped = L"Y";
+                            else if (lower == "orange" || lower == "warning") mapped = L"DY";
+                            else if (lower == "purple" || lower == "epic") mapped = L"P";
+                            if (mapped)
+                            {
+                                out.push_back(L'<');
+                                out.append(mapped);
+                                out.push_back(L'>');
+                                i = closePos + 1;
+                                continue;
+                            }
                         }
                     }
                 }
-                out.push_back(raw[i]);
+                out.push_back(wide[i]);
                 ++i;
             }
-            return out;
+            return Utf8::FromWide(DecodeXmlEntities(out));
         }
 
         auto PopulateRichBox(UObject* richBox, UObject* owner, UObject* templateTextBlock, const ParsedRichText& parsed, const LinearRgba& fallbackColor) -> void
@@ -1313,7 +1413,7 @@ namespace ModManagerCore
                                     opts.showCancel = true;
                                     opts.onConfirm = []() {
                                         ConfigStore::Instance().ResetAll(true);
-                                        ShowNotify("已恢复全部 MOD <green>默认配置</>");
+                                        ShowNotify("已恢复全部 MOD <color=green>默认配置</color>");
                                     };
                                     ShowConfirm(std::move(opts));
                                 },

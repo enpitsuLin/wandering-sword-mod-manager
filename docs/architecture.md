@@ -62,7 +62,7 @@ def.title = "我的 C++ 插件";
 def.order = 50;
 // 填充 sections / items 后调用：
 ModManagerCore::RegisterMod(std::move(def));
-ModManagerCore::ShowNotify("MyCppMod <green>已加载</>");
+ModManagerCore::ShowNotify("MyCppMod <color=green>已加载</color>");
 ```
 
 ## 5. 演进历程
