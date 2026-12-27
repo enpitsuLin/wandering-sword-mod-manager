@@ -1,0 +1,108 @@
+#pragma once
+
+#include "ConfigStore.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#pragma warning(disable : 4005)
+#include <Unreal/FWeakObjectPtr.hpp>
+#include <Unreal/Hooks.hpp>
+#pragma warning(default : 4005)
+
+namespace ModManagerCore
+{
+    class SettingsMenuInjector
+    {
+      public:
+        static auto Instance() -> SettingsMenuInjector&;
+
+        auto InstallHooks() -> void;
+        auto UninstallHooks() -> void;
+
+      private:
+        SettingsMenuInjector() = default;
+
+        struct BoundControl
+        {
+            std::string modId{};
+            std::string key{};
+            ItemType type{ItemType::Info};
+
+            RC::Unreal::FWeakObjectPtr rowWidget{};
+            RC::Unreal::FWeakObjectPtr interactiveWidget{}; // CB_Main / VolumeSlider / BPCMP_JHBtn_T1
+            RC::Unreal::FWeakObjectPtr valueTextWidget{};   // TXT_CurrentValue / status two-text
+
+            // Cached config parameters for fast GameThread polling
+            std::vector<std::string> options{};
+            double minValue{0.0};
+            double maxValue{100.0};
+            double step{1.0};
+            bool integerOnly{true};
+
+            int32_t lastComboIndex{-1};
+            float lastSliderNorm{-1.0f};
+        };
+
+        struct InjectedViewState
+        {
+            RC::Unreal::FWeakObjectPtr configView{};
+            RC::Unreal::FWeakObjectPtr visualTabBtn{};
+            RC::Unreal::FWeakObjectPtr modPageRoot{};
+            bool isModTabActive{false};
+            uint64_t builtStructureVersion{0};
+            uint64_t syncedValueVersion{0};
+
+            // Separate persistent tab proxies from per-rebuild page control proxies
+            std::vector<RC::Unreal::FWeakObjectPtr> tabProxyObjects{};
+            std::vector<RC::Unreal::FWeakObjectPtr> pageProxyObjects{};
+            std::vector<BoundControl> controls{};
+        };
+
+        auto OnEngineTick() -> void;
+        auto OnProcessEventPre(RC::Unreal::UObject* context, RC::Unreal::UFunction* function, void* params) -> void;
+        auto OnProcessEventPost(RC::Unreal::UObject* context, RC::Unreal::UFunction* function, void* params) -> void;
+
+        auto InjectIntoConfigView(RC::Unreal::UObject* configView) -> InjectedViewState*;
+        auto RebuildModPage(InjectedViewState& state, RC::Unreal::UObject* configView, RC::Unreal::UObject* playerController) -> void;
+        auto SyncValuesToWidgets(InjectedViewState& state) -> void;
+        auto PollActiveControls(InjectedViewState& state) -> void;
+        auto ReconcileTabFocusState(InjectedViewState& state, RC::Unreal::UObject* configView) -> void;
+
+        auto ApplyModTabVisuals(RC::Unreal::UObject* visualTab, RC::Unreal::UObject* worldContext) -> void;
+        auto SetModTabActive(InjectedViewState& state, bool isActive) -> void;
+        auto ActivateModTab(InjectedViewState& state, RC::Unreal::UObject* configView) -> void;
+        auto RestoreOriginalTab(InjectedViewState& state, RC::Unreal::UObject* configView, RC::Unreal::UObject* origBtn) -> void;
+
+        auto BindButtonProxy(RC::Unreal::UObject* uButton,
+                             std::wstring_view delegateName,
+                             RC::Unreal::UObject* owner,
+                             std::vector<RC::Unreal::FWeakObjectPtr>& proxyBucket,
+                             std::function<void()> callback,
+                             bool clearExisting) -> bool;
+
+        auto ClearProxyBucket(std::vector<RC::Unreal::FWeakObjectPtr>& bucket) -> void;
+        auto ClearViewProxies(InjectedViewState& state) -> void;
+        auto LoadModTabIcon(RC::Unreal::UObject* worldContext) -> RC::Unreal::UObject*;
+        auto FindStateForOriginalTabBtn(RC::Unreal::UObject* tabBtn) -> InjectedViewState*;
+
+        static auto FormatSliderValue(const BoundControl& ctrl, double value) -> std::wstring;
+        static auto FormatSliderValue(const ItemDef& def, double value) -> std::wstring;
+        static auto SettingToDouble(const SettingValue& val, double fallback) -> double;
+        static auto SettingToComboIndex(const ItemDef& def, const SettingValue& val) -> int32_t;
+
+      private:
+        bool m_hooksInstalled{false};
+        bool m_initialScanDone{false};
+        RC::Unreal::Hook::GlobalCallbackId m_engineTickId{RC::Unreal::Hook::ERROR_ID};
+        RC::Unreal::Hook::GlobalCallbackId m_pePreId{RC::Unreal::Hook::ERROR_ID};
+        RC::Unreal::Hook::GlobalCallbackId m_pePostId{RC::Unreal::Hook::ERROR_ID};
+
+        RC::Unreal::FWeakObjectPtr m_cachedIconTexture{};
+        std::unordered_map<RC::Unreal::UObject*, InjectedViewState> m_views{};
+        std::unordered_map<RC::Unreal::UObject*, std::function<void()>> m_proxyCallbacks{};
+    };
+} // namespace ModManagerCore

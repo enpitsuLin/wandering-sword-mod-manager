@@ -1,0 +1,22 @@
+# Build artifacts
+build/
+build_*/
+out/
+dist/
+xwin/
+.vs/
+.vscode/
+.cache/
+compile_commands.json
+
+# Generated binaries / debug symbols
+*.dll
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.obj
+
+# User local runtime configs
+configs/
+*.log

@@ -1,0 +1,47 @@
+name: Build ModManagerCore (Win64 Shipping)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.UEPSEUDO_PAT || github.token }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Configure CMake (Visual Studio 2022)
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build ModManagerCore (Game__Shipping__Win64)
+        run: |
+          cmake --build build --config Game__Shipping__Win64 --target ModManagerCore --parallel
+
+      - name: Package release archive
+        run: |
+          Compress-Archive -Path "build/stage/ModManagerCore" -DestinationPath "build/ModManagerCore-Win64-Shipping.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ModManagerCore-Win64-Shipping
+          path: build/ModManagerCore-Win64-Shipping.zip
+          if-no-files-found: error

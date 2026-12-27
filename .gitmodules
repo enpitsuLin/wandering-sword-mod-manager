@@ -1,0 +1,5 @@
+[submodule "deps/RE-UE4SS"]
+	path = deps/RE-UE4SS
+	url = https://github.com/UE4SS-RE/RE-UE4SS.git
+	branch = v4.0.0
+	ignore = dirty

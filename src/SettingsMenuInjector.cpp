@@ -1,0 +1,1270 @@
+#include "SettingsMenuInjector.hpp"
+#include "LuaBridge.hpp"
+#include "UMGHelpers.hpp"
+#include "Utf8Utils.hpp"
+
+#include <DynamicOutput/DynamicOutput.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <format>
+
+namespace ModManagerCore
+{
+    using namespace RC::Unreal;
+
+    namespace
+    {
+        struct WidgetAsset
+        {
+            std::wstring_view pkg;
+            std::wstring_view cls;
+        };
+
+        constexpr WidgetAsset ASSET_CONFIG_TAB_BTN{
+                L"/Game/JH/JHNeoUI/Modules/Config2/Tab/BP_JHConfigTabBtn",
+                L"/Game/JH/JHNeoUI/Modules/Config2/Tab/BP_JHConfigTabBtn.BP_JHConfigTabBtn_C",
+        };
+        constexpr WidgetAsset ASSET_SECTION_PANEL{
+                L"/Game/JH/JHNeoUI/Modules/Config2/video/VE_JHVideoPanel2",
+                L"/Game/JH/JHNeoUI/Modules/Config2/video/VE_JHVideoPanel2.VE_JHVideoPanel2_C",
+        };
+        constexpr WidgetAsset ASSET_COMBO_LINE{
+                L"/Game/JH/JHNeoUI/Modules/Config2/video/BPVE_JHConfigVideoItem2",
+                L"/Game/JH/JHNeoUI/Modules/Config2/video/BPVE_JHConfigVideoItem2.BPVE_JHConfigVideoItem2_C",
+        };
+        constexpr WidgetAsset ASSET_LOCK_COMBO_LINE{
+                L"/Game/JH/JHNeoUI/Modules/Config2/others/BPVE_JHConfig_WithLock",
+                L"/Game/JH/JHNeoUI/Modules/Config2/others/BPVE_JHConfig_WithLock.BPVE_JHConfig_WithLock_C",
+        };
+        constexpr WidgetAsset ASSET_SLIDER_LINE{
+                L"/Game/JH/JHNeoUI/Modules/Config2/volume_adjust/BPVE_JHConfigVolumeItem2",
+                L"/Game/JH/JHNeoUI/Modules/Config2/volume_adjust/BPVE_JHConfigVolumeItem2.BPVE_JHConfigVolumeItem2_C",
+        };
+        constexpr WidgetAsset ASSET_BTN_T1{
+                L"/Game/JH/JHNeoUI/Modules/Shared/Common/Btns/BPCMP_JHBtn_T1",
+                L"/Game/JH/JHNeoUI/Modules/Shared/Common/Btns/BPCMP_JHBtn_T1.BPCMP_JHBtn_T1_C",
+        };
+        constexpr WidgetAsset ASSET_TWO_TEXT{
+                L"/Game/JH/JHNeoUI/Modules/Shared/Common/Text/BPVE_JHCommon2TXT",
+                L"/Game/JH/JHNeoUI/Modules/Shared/Common/Text/BPVE_JHCommon2TXT.BPVE_JHCommon2TXT_C",
+        };
+
+        constexpr std::wstring_view FALLBACK_TAB_ICON_PKG = L"/Game/JH/JHNeoUI/UIAssets/Config/shezhi67_qitashezhiTB";
+
+        constexpr std::array<std::wstring_view, 6> ORIGINAL_TAB_FIELDS = {
+                L"BTN_Sound",
+                L"BTN_Video",
+                L"BTN_Keys",
+                L"BTN_Gamepad",
+                L"BTN_Lan",
+                L"BTN_Others",
+        };
+
+        auto CreateAssetWidget(const WidgetAsset& asset, UObject* playerController) -> UObject*
+        {
+            UClass* cls = UMG::LoadClassByPath(asset.pkg, asset.cls);
+            if (!UMG::IsValid(cls))
+            {
+                return nullptr;
+            }
+            return UMG::CreateUserWidget(cls, playerController);
+        }
+
+        auto GetInnerButton(UObject* comp) -> UObject*
+        {
+            for (const auto name : {L"Btn", L"BTN", L"btn"})
+            {
+                if (UObject* btn = UMG::GetObjectProp(comp, name))
+                {
+                    return btn;
+                }
+            }
+            return nullptr;
+        }
+
+        auto GetInnerText(UObject* comp) -> UObject*
+        {
+            for (const auto name : {L"txt", L"TXT", L"Txt"})
+            {
+                if (UObject* txt = UMG::GetObjectProp(comp, name))
+                {
+                    return txt;
+                }
+            }
+            return nullptr;
+        }
+
+        auto IsConfigView2Object(UObject* obj) -> bool
+        {
+            if (!UMG::IsValid(obj))
+            {
+                return false;
+            }
+            if (UClass* cls = obj->GetClassPrivate(); UMG::IsValid(cls))
+            {
+                const auto name = cls->GetName();
+                return name == STR("BPMV_ConfigView2_C") || name == STR("JHNeoUIConfigModuleView2");
+            }
+            return false;
+        }
+
+        auto IsConfigTabBtnObject(UObject* obj) -> bool
+        {
+            if (!UMG::IsValid(obj))
+            {
+                return false;
+            }
+            if (UClass* cls = obj->GetClassPrivate(); UMG::IsValid(cls))
+            {
+                const auto name = cls->GetName();
+                return name == STR("BP_JHConfigTabBtn_C") || name == STR("JHNeoUIConfigV2TabBtn");
+            }
+            return false;
+        }
+    } // namespace
+
+    auto SettingsMenuInjector::Instance() -> SettingsMenuInjector&
+    {
+        static SettingsMenuInjector instance{};
+        return instance;
+    }
+
+    auto SettingsMenuInjector::InstallHooks() -> void
+    {
+        if (m_hooksInstalled)
+        {
+            return;
+        }
+
+        m_engineTickId = Hook::RegisterEngineTickPreCallback(
+                [this](auto&, UEngine*, float, bool) {
+                    OnEngineTick();
+                },
+                {false, false, STR("ModManagerCore"), STR("SettingsMenuInjector")});
+
+        m_pePreId = Hook::RegisterProcessEventPreCallback(
+                [this](auto&, UObject* context, UFunction* function, void* params) {
+                    OnProcessEventPre(context, function, params);
+                },
+                {false, false, STR("ModManagerCore"), STR("SettingsMenuInjector")});
+
+        m_pePostId = Hook::RegisterProcessEventPostCallback(
+                [this](auto&, UObject* context, UFunction* function, void* params) {
+                    OnProcessEventPost(context, function, params);
+                },
+                {false, false, STR("ModManagerCore"), STR("SettingsMenuInjector")});
+
+        m_hooksInstalled = true;
+        RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] GameThread & ProcessEvent hooks installed\n"));
+    }
+
+    auto SettingsMenuInjector::UninstallHooks() -> void
+    {
+        if (!m_hooksInstalled)
+        {
+            return;
+        }
+        if (m_engineTickId != Hook::ERROR_ID)
+        {
+            Hook::UnregisterCallback(m_engineTickId);
+            m_engineTickId = Hook::ERROR_ID;
+        }
+        if (m_pePreId != Hook::ERROR_ID)
+        {
+            Hook::UnregisterCallback(m_pePreId);
+            m_pePreId = Hook::ERROR_ID;
+        }
+        if (m_pePostId != Hook::ERROR_ID)
+        {
+            Hook::UnregisterCallback(m_pePostId);
+            m_pePostId = Hook::ERROR_ID;
+        }
+        m_proxyCallbacks.clear();
+        m_views.clear();
+        m_hooksInstalled = false;
+    }
+
+    auto SettingsMenuInjector::OnProcessEventPre(UObject* context, UFunction* function, void* /*params*/) -> void
+    {
+        if (!context || !function)
+        {
+            return;
+        }
+
+        // Detached UImage proxies bind UButton::OnClicked / OnHovered to Widget::RemoveFromParent.
+        // Fast pointer lookup avoids any string allocation on hot ProcessEvent traffic.
+        if (m_proxyCallbacks.empty())
+        {
+            return;
+        }
+        auto cbIt = m_proxyCallbacks.find(context);
+        if (cbIt == m_proxyCallbacks.end())
+        {
+            return;
+        }
+
+        static const FName removeFromParentName(STR("RemoveFromParent"), FNAME_Add);
+        if (function->GetNamePrivate() == removeFromParentName)
+        {
+            // Copy callback before invoking in case callback triggers UI rebuild and mutates m_proxyCallbacks
+            auto callback = cbIt->second;
+            if (callback)
+            {
+                callback();
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::OnProcessEventPost(UObject* context, UFunction* function, void* /*params*/) -> void
+    {
+        if (!context || !function)
+        {
+            return;
+        }
+
+        static const FName establishTabBtnsName(STR("EstablishTabBtns"), FNAME_Add);
+        static const FName syncTabIndexName(STR("EVT_SyncTabIndex"), FNAME_Add);
+        static const FName visualShowName(STR("EVT_VisualShow"), FNAME_Add);
+        static const FName handleMainBtnName(STR("HandleMainBtn"), FNAME_Add);
+        static const FName updateActiveStatusName(STR("EVT_UpdateActiveStatus"), FNAME_Add);
+
+        const FName fnName = function->GetNamePrivate();
+
+        if (fnName == establishTabBtnsName && IsConfigView2Object(context))
+        {
+            InjectIntoConfigView(context);
+            return;
+        }
+
+        if (fnName == syncTabIndexName && IsConfigView2Object(context))
+        {
+            if (auto* state = InjectIntoConfigView(context))
+            {
+                SetModTabActive(*state, false);
+            }
+            return;
+        }
+
+        if (fnName == visualShowName && IsConfigView2Object(context))
+        {
+            if (auto* state = InjectIntoConfigView(context))
+            {
+                // When the settings window re-opens, always resync with the active native tab
+                ReconcileTabFocusState(*state, context);
+            }
+            return;
+        }
+
+        if (fnName == handleMainBtnName && IsConfigTabBtnObject(context))
+        {
+            if (auto* state = FindStateForOriginalTabBtn(context); state && state->isModTabActive)
+            {
+                if (UObject* view = UMG::ResolveWeak(state->configView))
+                {
+                    RestoreOriginalTab(*state, view, context);
+                }
+            }
+            return;
+        }
+
+        if (fnName == updateActiveStatusName && IsConfigTabBtnObject(context))
+        {
+            if (auto* state = FindStateForOriginalTabBtn(context); state && state->isModTabActive)
+            {
+                // If any built-in tab button's active image was turned visible, deactivate our tab
+                if (UObject* activeImg = UMG::GetObjectProp(context, L"IMG_Active"); UMG::IsVisible(activeImg))
+                {
+                    SetModTabActive(*state, false);
+                }
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::OnEngineTick() -> void
+    {
+        // 1. Dispatch pending Lua/C++ callbacks safely on the GameThread
+        auto callbacks = ConfigStore::Instance().DrainPendingCallbacks();
+        for (const auto& cb : callbacks)
+        {
+            if (cb.isClick && cb.cppOnClick)
+            {
+                cb.cppOnClick();
+            }
+            else if (!cb.isClick && cb.cppOnChange)
+            {
+                cb.cppOnChange(cb.value);
+            }
+            if (cb.luaCallbackRef >= 0)
+            {
+                LuaBridge::Instance().DispatchLuaCallback(cb);
+            }
+        }
+
+        // 2. One-time scan in case ConfigView2 was already constructed before hooks ran
+        if (!m_initialScanDone)
+        {
+            m_initialScanDone = true;
+            if (UObject* existing = UObjectGlobals::FindFirstOf(STR("JHNeoUIConfigModuleView2")); UMG::IsValid(existing))
+            {
+                InjectIntoConfigView(existing);
+            }
+        }
+
+        // 3. Reconcile & sync all active injected ConfigView2 instances
+        const uint64_t latestStructVer = ConfigStore::Instance().GetStructureVersion();
+        const uint64_t latestValVer = ConfigStore::Instance().GetValueVersion();
+
+        for (auto it = m_views.begin(); it != m_views.end();)
+        {
+            UObject* configView = UMG::ResolveWeak(it->second.configView);
+            if (!configView)
+            {
+                ClearViewProxies(it->second);
+                it = m_views.erase(it);
+                continue;
+            }
+
+            auto& state = it->second;
+
+            if (state.builtStructureVersion != latestStructVer)
+            {
+                if (UObject* pc = UMG::GetPlayerController())
+                {
+                    RebuildModPage(state, configView, pc);
+                }
+            }
+            else if (state.syncedValueVersion != latestValVer)
+            {
+                SyncValuesToWidgets(state);
+            }
+
+            ReconcileTabFocusState(state, configView);
+
+            if (state.isModTabActive)
+            {
+                PollActiveControls(state);
+            }
+
+            ++it;
+        }
+    }
+
+    auto SettingsMenuInjector::ReconcileTabFocusState(InjectedViewState& state, UObject* configView) -> void
+    {
+        if (!state.isModTabActive)
+        {
+            return;
+        }
+
+        // Guard 1: If the WidgetSwitcher switched away from our mod page (e.g. window re-open or Alt+Tab reset)
+        UObject* switcher = UMG::GetObjectProp(configView, L"CT_Contents");
+        UObject* modPage = UMG::ResolveWeak(state.modPageRoot);
+        if (switcher && modPage)
+        {
+            UObject* activeWidget = UMG::GetActiveWidget(switcher);
+            if (activeWidget && activeWidget != modPage)
+            {
+                SetModTabActive(state, false);
+                return;
+            }
+        }
+
+        // Guard 2: After Alt+Tab / focus recovery, Slate may report a built-in tab as hovered
+        // without re-firing the OnHovered edge event. Detect it and switch smoothly back.
+        for (const auto fieldName : ORIGINAL_TAB_FIELDS)
+        {
+            UObject* origBtn = UMG::GetObjectProp(configView, fieldName);
+            if (!origBtn)
+            {
+                continue;
+            }
+            UObject* innerBtn = UMG::GetObjectProp(origBtn, L"BTN_Normal");
+            if (innerBtn && UMG::IsHovered(innerBtn))
+            {
+                RestoreOriginalTab(state, configView, origBtn);
+                return;
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::LoadModTabIcon(UObject* worldContext) -> UObject*
+    {
+        if (UObject* cached = UMG::ResolveWeak(m_cachedIconTexture))
+        {
+            return cached;
+        }
+
+        const auto pngPath = ConfigStore::Instance().GetAssetsDirectory() / L"mod_tab_icon.png";
+        std::error_code ec{};
+        if (std::filesystem::exists(pngPath, ec))
+        {
+            const auto absPath = std::filesystem::absolute(pngPath, ec);
+            if (!ec)
+            {
+                if (UObject* imported = UMG::ImportTexture2DFromFile(worldContext, absPath.wstring()))
+                {
+                    m_cachedIconTexture = UMG::MakeWeak(imported);
+                    RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Loaded custom tab icon: {}\n"), absPath.wstring());
+                    return imported;
+                }
+            }
+        }
+
+        if (UObject* fallback = UMG::LoadTexture2DAsset(FALLBACK_TAB_ICON_PKG))
+        {
+            m_cachedIconTexture = UMG::MakeWeak(fallback);
+            return fallback;
+        }
+        return nullptr;
+    }
+
+    auto SettingsMenuInjector::ApplyModTabVisuals(UObject* visualTab, UObject* worldContext) -> void
+    {
+        if (!UMG::IsValid(visualTab))
+        {
+            return;
+        }
+
+        UMG::SetVisibility(visualTab, UMG::VIS_HIT_TEST_INVISIBLE);
+
+        if (UObject* gpBtn = UMG::GetObjectProp(visualTab, L"BTN_ConfigTabBtn"))
+        {
+            UMG::SetVisibility(gpBtn, UMG::VIS_COLLAPSED);
+            UMG::ClearMulticastDelegate(gpBtn, L"OnBtnClicked");
+        }
+        if (UObject* gpActive = UMG::GetObjectProp(visualTab, L"JHGPCBtn_ActiveBG"))
+        {
+            UMG::SetVisibility(gpActive, UMG::VIS_COLLAPSED);
+        }
+
+        UMG::SetFTextProp(visualTab, L"TXT_Title", L"MOD管理");
+        if (UObject* txt = GetInnerText(visualTab))
+        {
+            UMG::SetTextBlockText(txt, L"MOD管理");
+        }
+
+        if (UObject* iconImg = UMG::GetObjectProp(visualTab, L"IMG_Icon"))
+        {
+            if (UObject* iconTex = LoadModTabIcon(worldContext))
+            {
+                UMG::SetImageBrushFromTexture(iconImg, iconTex, false);
+                // Adjust square icon size nicely (built-in icons default to 34x20)
+                if (UObject* slot = UMG::GetObjectProp(iconImg, L"Slot"))
+                {
+                    UMG::SetCanvasSlotSize(slot, 24.0f, 24.0f);
+                }
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::SetModTabActive(InjectedViewState& state, bool isActive) -> void
+    {
+        state.isModTabActive = isActive;
+        if (UObject* visualTab = UMG::ResolveWeak(state.visualTabBtn))
+        {
+            UMG::CallUpdateActiveStatus(visualTab, isActive);
+        }
+    }
+
+    auto SettingsMenuInjector::ActivateModTab(InjectedViewState& state, UObject* configView) -> void
+    {
+        if (!UMG::IsValid(configView) || state.isModTabActive)
+        {
+            return;
+        }
+
+        for (const auto fieldName : ORIGINAL_TAB_FIELDS)
+        {
+            if (UObject* origBtn = UMG::GetObjectProp(configView, fieldName))
+            {
+                UMG::CallUpdateActiveStatus(origBtn, false);
+            }
+        }
+
+        SetModTabActive(state, true);
+
+        if (UObject* switcher = UMG::GetObjectProp(configView, L"CT_Contents"))
+        {
+            if (UObject* modPage = UMG::ResolveWeak(state.modPageRoot))
+            {
+                UMG::SetActiveWidget(switcher, modPage);
+            }
+        }
+        if (UObject* scrollBox = UMG::GetObjectProp(configView, L"SB_Global"))
+        {
+            UMG::SetScrollOffset(scrollBox, 0.0f);
+        }
+        if (UObject* enterTip = UMG::GetObjectProp(configView, L"TXT_EnterTip"))
+        {
+            UMG::SetVisibility(enterTip, UMG::VIS_COLLAPSED);
+        }
+        if (UObject* revertBtn = UMG::GetObjectProp(configView, L"Btn_Revert2"))
+        {
+            UMG::SetVisibility(revertBtn, UMG::VIS_COLLAPSED);
+        }
+    }
+
+    auto SettingsMenuInjector::RestoreOriginalTab(InjectedViewState& state, UObject* configView, UObject* origBtn) -> void
+    {
+        if (!UMG::IsValid(configView) || !state.isModTabActive)
+        {
+            return;
+        }
+
+        SetModTabActive(state, false);
+
+        const int32_t tabIndex = UMG::GetInt32Prop(origBtn, L"TabIndex", 0);
+        for (const auto fieldName : ORIGINAL_TAB_FIELDS)
+        {
+            if (UObject* btn = UMG::GetObjectProp(configView, fieldName))
+            {
+                UMG::CallUpdateActiveStatus(btn, btn == origBtn);
+            }
+        }
+        UMG::CallSyncTabIndex(configView, tabIndex);
+    }
+
+    auto SettingsMenuInjector::BindButtonProxy(UObject* uButton,
+                                               std::wstring_view delegateName,
+                                               UObject* owner,
+                                               std::vector<FWeakObjectPtr>& proxyBucket,
+                                               std::function<void()> callback,
+                                               bool clearExisting) -> bool
+    {
+        if (!UMG::IsValid(uButton) || !UMG::IsValid(owner))
+        {
+            return false;
+        }
+
+        UObject* proxy = UMG::ConstructNativeWidget(L"/Script/UMG.Image", owner);
+        if (!proxy)
+        {
+            return false;
+        }
+
+        if (clearExisting)
+        {
+            UMG::SetVisibility(uButton, UMG::VIS_VISIBLE);
+            UMG::SetIsEnabled(uButton, true);
+            UMG::SetBoolProp(uButton, L"IsFocusable", false);
+            UMG::ClearMulticastDelegate(uButton, delegateName);
+        }
+
+        if (!UMG::AddMulticastDelegate(uButton, delegateName, proxy, L"RemoveFromParent"))
+        {
+            return false;
+        }
+
+        proxyBucket.push_back(UMG::MakeWeak(proxy));
+        m_proxyCallbacks[proxy] = std::move(callback);
+        return true;
+    }
+
+    auto SettingsMenuInjector::ClearProxyBucket(std::vector<FWeakObjectPtr>& bucket) -> void
+    {
+        for (const auto& weakProxy : bucket)
+        {
+            if (UObject* proxy = weakProxy.Get())
+            {
+                m_proxyCallbacks.erase(proxy);
+            }
+        }
+        bucket.clear();
+    }
+
+    auto SettingsMenuInjector::ClearViewProxies(InjectedViewState& state) -> void
+    {
+        ClearProxyBucket(state.tabProxyObjects);
+        ClearProxyBucket(state.pageProxyObjects);
+    }
+
+    auto SettingsMenuInjector::FindStateForOriginalTabBtn(UObject* tabBtn) -> InjectedViewState*
+    {
+        for (auto& [_, state] : m_views)
+        {
+            UObject* configView = UMG::ResolveWeak(state.configView);
+            if (!configView)
+            {
+                continue;
+            }
+            for (const auto fieldName : ORIGINAL_TAB_FIELDS)
+            {
+                if (UMG::GetObjectProp(configView, fieldName) == tabBtn)
+                {
+                    return &state;
+                }
+            }
+        }
+        return nullptr;
+    }
+
+    auto SettingsMenuInjector::InjectIntoConfigView(UObject* configView) -> InjectedViewState*
+    {
+        if (!UMG::IsValid(configView))
+        {
+            return nullptr;
+        }
+
+        if (auto it = m_views.find(configView); it != m_views.end())
+        {
+            if (UMG::ResolveWeak(it->second.visualTabBtn) && UMG::ResolveWeak(it->second.modPageRoot))
+            {
+                return &it->second;
+            }
+            ClearViewProxies(it->second);
+            m_views.erase(it);
+        }
+
+        UObject* tabBox = UMG::GetObjectProp(configView, L"CT_TabBtns");
+        UObject* switcher = UMG::GetObjectProp(configView, L"CT_Contents");
+        UObject* playerController = UMG::GetPlayerController();
+        if (!tabBox || !switcher || !playerController)
+        {
+            return nullptr;
+        }
+
+        auto [it, _] = m_views.emplace(configView, InjectedViewState{});
+        InjectedViewState& state = it->second;
+        state.configView = UMG::MakeWeak(configView);
+
+        // 1. Create Overlay wrapping HitTestInvisible native BP_JHConfigTabBtn + transparent UButton
+        UObject* tabOverlay = UMG::ConstructNativeWidget(L"/Script/UMG.Overlay", configView);
+        UObject* visualTab = CreateAssetWidget(ASSET_CONFIG_TAB_BTN, playerController);
+        if (!tabOverlay || !visualTab)
+        {
+            m_views.erase(it);
+            return nullptr;
+        }
+
+        ApplyModTabVisuals(visualTab, configView);
+        UMG::CallUpdateActiveStatus(visualTab, false);
+
+        if (UObject* visSlot = UMG::AddChildToOverlay(tabOverlay, visualTab))
+        {
+            UMG::SetSlotHorizontalAlignment(visSlot, UMG::ALIGN_FILL);
+            UMG::SetSlotVerticalAlignment(visSlot, UMG::ALIGN_FILL);
+        }
+
+        if (UObject* hitBtn = UMG::ConstructNativeWidget(L"/Script/UMG.Button", configView))
+        {
+            UMG::MakeButtonTransparent(hitBtn);
+            if (UObject* hitSlot = UMG::AddChildToOverlay(tabOverlay, hitBtn))
+            {
+                UMG::SetSlotHorizontalAlignment(hitSlot, UMG::ALIGN_FILL);
+                UMG::SetSlotVerticalAlignment(hitSlot, UMG::ALIGN_FILL);
+            }
+
+            const FWeakObjectPtr weakView = UMG::MakeWeak(configView);
+            BindButtonProxy(
+                    hitBtn,
+                    L"OnHovered",
+                    configView,
+                    state.tabProxyObjects,
+                    [this, weakView]() {
+                        if (UObject* view = UMG::ResolveWeak(weakView))
+                        {
+                            if (auto viewIt = m_views.find(view); viewIt != m_views.end())
+                            {
+                                ActivateModTab(viewIt->second, view);
+                            }
+                        }
+                    },
+                    true);
+            BindButtonProxy(
+                    hitBtn,
+                    L"OnClicked",
+                    configView,
+                    state.tabProxyObjects,
+                    [this, weakView]() {
+                        if (UObject* view = UMG::ResolveWeak(weakView))
+                        {
+                            if (auto viewIt = m_views.find(view); viewIt != m_views.end())
+                            {
+                                ActivateModTab(viewIt->second, view);
+                            }
+                        }
+                    },
+                    true);
+        }
+
+        if (UObject* tabSlot = UMG::AddChildToVerticalBox(tabBox, tabOverlay))
+        {
+            UMG::SetSlotHorizontalAlignment(tabSlot, UMG::ALIGN_LEFT);
+            UMG::SetSlotPadding(tabSlot, 0.0f, 0.0f, 0.0f, 3.0f);
+        }
+
+        // NativeConstruct resets txt / IMG_Icon upon attachment to CT_TabBtns; re-apply right after.
+        ApplyModTabVisuals(visualTab, configView);
+        UMG::CallUpdateActiveStatus(visualTab, false);
+        state.visualTabBtn = UMG::MakeWeak(visualTab);
+
+        // 2. Attach non-destructive hover/click listeners on all 6 built-in tabs
+        const FWeakObjectPtr weakView = UMG::MakeWeak(configView);
+        for (const auto fieldName : ORIGINAL_TAB_FIELDS)
+        {
+            UObject* origBtn = UMG::GetObjectProp(configView, fieldName);
+            UObject* innerBtn = UMG::GetObjectProp(origBtn, L"BTN_Normal");
+            if (!origBtn || !innerBtn)
+            {
+                continue;
+            }
+            const FWeakObjectPtr weakOrig = UMG::MakeWeak(origBtn);
+            auto switchBack = [this, weakView, weakOrig]() {
+                UObject* view = UMG::ResolveWeak(weakView);
+                UObject* orig = UMG::ResolveWeak(weakOrig);
+                if (!view || !orig)
+                {
+                    return;
+                }
+                if (auto viewIt = m_views.find(view); viewIt != m_views.end())
+                {
+                    RestoreOriginalTab(viewIt->second, view, orig);
+                }
+            };
+            BindButtonProxy(innerBtn, L"OnHovered", configView, state.tabProxyObjects, switchBack, false);
+            BindButtonProxy(innerBtn, L"OnClicked", configView, state.tabProxyObjects, switchBack, false);
+        }
+
+        // 3. Create right-hand page container and add to WidgetSwitcher
+        UObject* modPage = UMG::ConstructNativeWidget(L"/Script/UMG.VerticalBox", configView);
+        if (!modPage)
+        {
+            return &state;
+        }
+        state.modPageRoot = UMG::MakeWeak(modPage);
+        UMG::AddChild(switcher, modPage);
+
+        // 4. Populate current registered mods
+        RebuildModPage(state, configView, playerController);
+
+        RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Injected 'MOD管理' tab into BPMV_ConfigView2\n"));
+        return &state;
+    }
+
+    auto SettingsMenuInjector::FormatSliderValue(const ItemDef& def, double value) -> std::wstring
+    {
+        if (def.integerOnly)
+        {
+            return std::to_wstring(static_cast<int64_t>(std::llround(value)));
+        }
+        return std::format(L"{:.2f}", value);
+    }
+
+    auto SettingsMenuInjector::FormatSliderValue(const BoundControl& ctrl, double value) -> std::wstring
+    {
+        if (ctrl.integerOnly)
+        {
+            return std::to_wstring(static_cast<int64_t>(std::llround(value)));
+        }
+        return std::format(L"{:.2f}", value);
+    }
+
+    auto SettingsMenuInjector::SettingToDouble(const SettingValue& val, double fallback) -> double
+    {
+        if (const auto* d = std::get_if<double>(&val))
+        {
+            return *d;
+        }
+        if (const auto* i = std::get_if<int64_t>(&val))
+        {
+            return static_cast<double>(*i);
+        }
+        return fallback;
+    }
+
+    auto SettingsMenuInjector::SettingToComboIndex(const ItemDef& def, const SettingValue& val) -> int32_t
+    {
+        if (def.type == ItemType::Toggle)
+        {
+            const bool isOn = std::holds_alternative<bool>(val) ? std::get<bool>(val) : false;
+            return isOn ? 0 : 1;
+        }
+        if (const auto* s = std::get_if<std::string>(&val))
+        {
+            for (size_t i = 0; i < def.options.size(); ++i)
+            {
+                if (def.options[i] == *s)
+                {
+                    return static_cast<int32_t>(i);
+                }
+            }
+        }
+        return 0;
+    }
+
+    auto SettingsMenuInjector::RebuildModPage(InjectedViewState& state, UObject* configView, UObject* playerController) -> void
+    {
+        UObject* pageRoot = UMG::ResolveWeak(state.modPageRoot);
+        if (!pageRoot || !UMG::IsValid(configView) || !UMG::IsValid(playerController))
+        {
+            return;
+        }
+
+        // Clear previous page children, controls, and page-only button proxies while keeping tab proxies intact
+        ClearProxyBucket(state.pageProxyObjects);
+        UMG::ClearChildren(pageRoot);
+        state.controls.clear();
+
+        auto createSection = [&](const std::wstring& title, float bottomPad) -> UObject* {
+            UObject* panel = CreateAssetWidget(ASSET_SECTION_PANEL, playerController);
+            if (!panel)
+            {
+                return nullptr;
+            }
+            if (UObject* slot = UMG::AddChildToVerticalBox(pageRoot, panel))
+            {
+                UMG::SetSlotHorizontalAlignment(slot, UMG::ALIGN_LEFT);
+                UMG::SetSlotPadding(slot, 0.0f, 0.0f, 0.0f, bottomPad);
+            }
+            UMG::CallUpdateTitle(panel, title);
+
+            UObject* innerVBox = UMG::ConstructNativeWidget(L"/Script/UMG.VerticalBox", configView);
+            if (UObject* slotContents = UMG::GetObjectProp(panel, L"SlotContents"); slotContents && innerVBox)
+            {
+                UMG::SetNamedSlotContent(slotContents, innerVBox);
+                UMG::SetVisibility(slotContents, UMG::VIS_SELF_HIT_TEST_INVISIBLE);
+            }
+            return innerVBox;
+        };
+
+        auto snapshot = ConfigStore::Instance().GetSnapshot();
+        state.builtStructureVersion = ConfigStore::Instance().GetStructureVersion();
+        state.syncedValueVersion = ConfigStore::Instance().GetValueVersion();
+
+        if (snapshot.empty())
+        {
+            if (UObject* emptyVBox = createSection(L"MOD 管理中心", 14.0f))
+            {
+                auto addInfo = [&](std::wstring_view k, std::wstring_view v) {
+                    if (UObject* row = CreateAssetWidget(ASSET_TWO_TEXT, playerController))
+                    {
+                        if (UObject* slot = UMG::AddChildToVerticalBox(emptyVBox, row))
+                        {
+                            UMG::SetSlotHorizontalAlignment(slot, UMG::ALIGN_LEFT);
+                            UMG::SetSlotPadding(slot, 16.0f, 8.0f, 0.0f, 6.0f);
+                        }
+                        UMG::SetVisibility(row, UMG::VIS_HIT_TEST_INVISIBLE);
+                        UMG::CallUpdateTitle1(row, k);
+                        UMG::CallUpdateTitle2(row, v);
+                    }
+                };
+                addInfo(L"运行状态：", L"ModManagerCore C++ 核心已加载，暂无已注册的 MOD 配置项");
+                addInfo(L"接入方式：", L"在 Lua Mod 中调用 ModMenu.Register({ id = ..., sections = ... }) 即可自动显示在此页面");
+            }
+            return;
+        }
+
+        for (const auto& mod : snapshot)
+        {
+            for (const auto& sec : mod.sections)
+            {
+                const std::wstring secTitle = Utf8::ToWide(sec.title.empty() ? mod.title : sec.title);
+                UObject* secVBox = createSection(secTitle, 14.0f);
+                if (!secVBox)
+                {
+                    continue;
+                }
+
+                UObject* activeButtonBar = nullptr;
+
+                for (const auto& itemState : sec.items)
+                {
+                    const auto& def = itemState.def;
+
+                    // Consecutive buttons share a single horizontal bar; any non-button resets it
+                    if (def.type != ItemType::Button)
+                    {
+                        activeButtonBar = nullptr;
+                    }
+
+                    if (def.type == ItemType::Toggle || def.type == ItemType::Select)
+                    {
+                        const auto& asset = def.locked ? ASSET_LOCK_COMBO_LINE : ASSET_COMBO_LINE;
+                        UObject* row = CreateAssetWidget(asset, playerController);
+                        if (!row)
+                        {
+                            continue;
+                        }
+                        if (UObject* slot = UMG::AddChildToVerticalBox(secVBox, row))
+                        {
+                            UMG::SetSlotHorizontalAlignment(slot, UMG::ALIGN_LEFT);
+                            UMG::SetSlotPadding(slot, 0.0f, 0.0f, 0.0f, 2.0f);
+                        }
+                        if (UObject* titleTxt = UMG::GetObjectProp(row, L"TXT_Title"))
+                        {
+                            UMG::SetTextBlockText(titleTxt, Utf8::ToWide(def.label));
+                        }
+                        if (def.locked)
+                        {
+                            UMG::CallUpdateLockStatus(row, !itemState.enabled);
+                        }
+
+                        UObject* cb = UMG::GetObjectProp(row, L"CB_Main");
+                        int32_t selectedIdx = SettingToComboIndex(def, itemState.value);
+                        if (cb)
+                        {
+                            UMG::ClearMulticastDelegate(cb, L"OnSelectionChanged");
+                            UMG::ClearMulticastDelegate(cb, L"OnOpening");
+                            UMG::ComboClearOptions(cb);
+                            for (const auto& opt : def.options)
+                            {
+                                UMG::ComboAddOption(cb, Utf8::ToWide(opt));
+                            }
+                            selectedIdx = std::clamp<int32_t>(selectedIdx, 0, std::max<int32_t>(0, static_cast<int32_t>(def.options.size()) - 1));
+                            UMG::ComboSetSelectedIndex(cb, selectedIdx);
+                            UMG::SetIsEnabled(cb, itemState.enabled);
+                        }
+
+                        BoundControl ctrl{};
+                        ctrl.modId = mod.id;
+                        ctrl.key = def.key;
+                        ctrl.type = def.type;
+                        ctrl.rowWidget = UMG::MakeWeak(row);
+                        ctrl.interactiveWidget = UMG::MakeWeak(cb);
+                        ctrl.options = def.options;
+                        ctrl.lastComboIndex = selectedIdx;
+                        state.controls.push_back(std::move(ctrl));
+                    }
+                    else if (def.type == ItemType::Slider)
+                    {
+                        UObject* row = CreateAssetWidget(ASSET_SLIDER_LINE, playerController);
+                        if (!row)
+                        {
+                            continue;
+                        }
+                        if (UObject* slot = UMG::AddChildToVerticalBox(secVBox, row))
+                        {
+                            UMG::SetSlotHorizontalAlignment(slot, UMG::ALIGN_LEFT);
+                            UMG::SetSlotPadding(slot, 0.0f, 0.0f, 0.0f, 2.0f);
+                        }
+                        if (UObject* titleTxt = UMG::GetObjectProp(row, L"TXT_Title"))
+                        {
+                            UMG::SetTextBlockText(titleTxt, Utf8::ToWide(def.label));
+                        }
+
+                        UObject* slider = UMG::GetObjectProp(row, L"VolumeSlider");
+                        UObject* valueTxt = UMG::GetObjectProp(row, L"TXT_CurrentValue");
+                        UObject* btnMinus = UMG::GetObjectProp(row, L"BTN_Minus");
+                        UObject* btnPlus = UMG::GetObjectProp(row, L"BTN_Plus");
+
+                        const double lo = std::min(def.minValue, def.maxValue);
+                        const double hi = std::max(def.minValue, def.maxValue);
+                        const double span = std::max(1e-6, hi - lo);
+                        const double curVal = std::clamp(SettingToDouble(itemState.value, lo), lo, hi);
+                        const float norm = static_cast<float>((curVal - lo) / span);
+
+                        if (slider)
+                        {
+                            UMG::ClearMulticastDelegate(slider, L"OnValueChanged");
+                            UMG::ClearMulticastDelegate(slider, L"OnMouseCaptureEnd");
+                            UMG::SliderSetValue(slider, norm);
+                            UMG::SetIsEnabled(slider, itemState.enabled);
+                        }
+                        if (valueTxt)
+                        {
+                            UMG::SetTextBlockText(valueTxt, FormatSliderValue(def, curVal));
+                        }
+
+                        const double stepVal = (def.step > 1e-9) ? def.step : (span / 20.0);
+                        std::string modIdCopy = mod.id;
+                        std::string keyCopy = def.key;
+
+                        if (btnMinus)
+                        {
+                            BindButtonProxy(
+                                    btnMinus,
+                                    L"OnClicked",
+                                    configView,
+                                    state.pageProxyObjects,
+                                    [modIdCopy, keyCopy, lo, stepVal]() {
+                                        auto cur = ConfigStore::Instance().GetValue(modIdCopy, keyCopy);
+                                        const double now = cur ? SettingToDouble(*cur, lo) : lo;
+                                        ConfigStore::Instance().SetValue(modIdCopy, keyCopy, now - stepVal, true, true);
+                                    },
+                                    true);
+                            UMG::SetIsEnabled(btnMinus, itemState.enabled);
+                        }
+                        if (btnPlus)
+                        {
+                            BindButtonProxy(
+                                    btnPlus,
+                                    L"OnClicked",
+                                    configView,
+                                    state.pageProxyObjects,
+                                    [modIdCopy, keyCopy, lo, stepVal]() {
+                                        auto cur = ConfigStore::Instance().GetValue(modIdCopy, keyCopy);
+                                        const double now = cur ? SettingToDouble(*cur, lo) : lo;
+                                        ConfigStore::Instance().SetValue(modIdCopy, keyCopy, now + stepVal, true, true);
+                                    },
+                                    true);
+                            UMG::SetIsEnabled(btnPlus, itemState.enabled);
+                        }
+
+                        BoundControl ctrl{};
+                        ctrl.modId = mod.id;
+                        ctrl.key = def.key;
+                        ctrl.type = ItemType::Slider;
+                        ctrl.rowWidget = UMG::MakeWeak(row);
+                        ctrl.interactiveWidget = UMG::MakeWeak(slider);
+                        ctrl.valueTextWidget = UMG::MakeWeak(valueTxt);
+                        ctrl.minValue = lo;
+                        ctrl.maxValue = hi;
+                        ctrl.step = def.step;
+                        ctrl.integerOnly = def.integerOnly;
+                        ctrl.lastSliderNorm = norm;
+                        state.controls.push_back(std::move(ctrl));
+                    }
+                    else if (def.type == ItemType::Button)
+                    {
+                        if (!activeButtonBar)
+                        {
+                            activeButtonBar = UMG::ConstructNativeWidget(L"/Script/UMG.HorizontalBox", configView);
+                            if (activeButtonBar)
+                            {
+                                if (UObject* barSlot = UMG::AddChildToVerticalBox(secVBox, activeButtonBar))
+                                {
+                                    UMG::SetSlotHorizontalAlignment(barSlot, UMG::ALIGN_LEFT);
+                                    UMG::SetSlotPadding(barSlot, 16.0f, 10.0f, 0.0f, 8.0f);
+                                }
+                            }
+                        }
+
+                        UObject* btn = CreateAssetWidget(ASSET_BTN_T1, playerController);
+                        if (!btn || !activeButtonBar)
+                        {
+                            continue;
+                        }
+
+                        if (UObject* gpLayer = UMG::GetObjectProp(btn, L"BTN_1BTN1TXT"))
+                        {
+                            UMG::SetVisibility(gpLayer, UMG::VIS_COLLAPSED);
+                            UMG::ClearMulticastDelegate(gpLayer, L"OnBtnClicked");
+                        }
+                        if (UObject* gpActive = UMG::GetObjectProp(btn, L"JHGPCBtn_ActiveBG"))
+                        {
+                            UMG::SetVisibility(gpActive, UMG::VIS_COLLAPSED);
+                        }
+
+                        UMG::CallSetEnableButton(btn, itemState.enabled);
+                        UMG::CallUpdateTitle(btn, Utf8::ToWide(def.label));
+
+                        std::string modIdCopy = mod.id;
+                        std::string keyCopy = def.key;
+                        if (UObject* innerBtn = GetInnerButton(btn))
+                        {
+                            BindButtonProxy(
+                                    innerBtn,
+                                    L"OnClicked",
+                                    configView,
+                                    state.pageProxyObjects,
+                                    [modIdCopy, keyCopy]() {
+                                        ConfigStore::Instance().TriggerButtonClick(modIdCopy, keyCopy);
+                                    },
+                                    true);
+                            UMG::SetIsEnabled(innerBtn, itemState.enabled);
+                        }
+
+                        if (UObject* btnSlot = UMG::AddChildToHorizontalBox(activeButtonBar, btn))
+                        {
+                            UMG::SetSlotPadding(btnSlot, 0.0f, 0.0f, 16.0f, 0.0f);
+                        }
+
+                        BoundControl ctrl{};
+                        ctrl.modId = mod.id;
+                        ctrl.key = def.key;
+                        ctrl.type = ItemType::Button;
+                        ctrl.rowWidget = UMG::MakeWeak(btn);
+                        ctrl.interactiveWidget = UMG::MakeWeak(GetInnerButton(btn));
+                        state.controls.push_back(std::move(ctrl));
+                    }
+                    else if (def.type == ItemType::Info)
+                    {
+                        UObject* row = CreateAssetWidget(ASSET_TWO_TEXT, playerController);
+                        if (!row)
+                        {
+                            continue;
+                        }
+                        if (UObject* slot = UMG::AddChildToVerticalBox(secVBox, row))
+                        {
+                            UMG::SetSlotHorizontalAlignment(slot, UMG::ALIGN_LEFT);
+                            UMG::SetSlotPadding(slot, 16.0f, 6.0f, 0.0f, 6.0f);
+                        }
+                        UMG::SetVisibility(row, UMG::VIS_HIT_TEST_INVISIBLE);
+                        UMG::CallUpdateTitle1(row, Utf8::ToWide(def.label));
+                        UMG::CallUpdateTitle2(row, Utf8::ToWide(itemState.infoText));
+
+                        BoundControl ctrl{};
+                        ctrl.modId = mod.id;
+                        ctrl.key = def.key;
+                        ctrl.type = ItemType::Info;
+                        ctrl.rowWidget = UMG::MakeWeak(row);
+                        ctrl.valueTextWidget = UMG::MakeWeak(row);
+                        state.controls.push_back(std::move(ctrl));
+                    }
+                }
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::SyncValuesToWidgets(InjectedViewState& state) -> void
+    {
+        auto snapshot = ConfigStore::Instance().GetSnapshot();
+        state.syncedValueVersion = ConfigStore::Instance().GetValueVersion();
+
+        // Build lookup map (modId + '\0' + key -> const RuntimeItemState*)
+        std::unordered_map<std::string, const RuntimeItemState*> lookup{};
+        for (const auto& mod : snapshot)
+        {
+            for (const auto& sec : mod.sections)
+            {
+                for (const auto& item : sec.items)
+                {
+                    lookup[mod.id + '\0' + item.def.key] = &item;
+                }
+            }
+        }
+
+        for (auto& ctrl : state.controls)
+        {
+            auto it = lookup.find(ctrl.modId + '\0' + ctrl.key);
+            if (it == lookup.end())
+            {
+                continue;
+            }
+            const auto& itemState = *(it->second);
+
+            if (ctrl.type == ItemType::Toggle || ctrl.type == ItemType::Select)
+            {
+                if (UObject* cb = UMG::ResolveWeak(ctrl.interactiveWidget))
+                {
+                    const int32_t targetIdx = SettingToComboIndex(itemState.def, itemState.value);
+                    if (ctrl.lastComboIndex != targetIdx)
+                    {
+                        UMG::ComboSetSelectedIndex(cb, targetIdx);
+                        ctrl.lastComboIndex = targetIdx;
+                    }
+                    UMG::SetIsEnabled(cb, itemState.enabled);
+                }
+                if (itemState.def.locked)
+                {
+                    if (UObject* row = UMG::ResolveWeak(ctrl.rowWidget))
+                    {
+                        UMG::CallUpdateLockStatus(row, !itemState.enabled);
+                    }
+                }
+            }
+            else if (ctrl.type == ItemType::Slider)
+            {
+                const double span = std::max(1e-6, ctrl.maxValue - ctrl.minValue);
+                const double val = std::clamp(SettingToDouble(itemState.value, ctrl.minValue), ctrl.minValue, ctrl.maxValue);
+                const float norm = static_cast<float>((val - ctrl.minValue) / span);
+
+                if (UObject* slider = UMG::ResolveWeak(ctrl.interactiveWidget))
+                {
+                    if (std::abs(ctrl.lastSliderNorm - norm) > 1e-4f)
+                    {
+                        UMG::SliderSetValue(slider, norm);
+                        ctrl.lastSliderNorm = norm;
+                    }
+                    UMG::SetIsEnabled(slider, itemState.enabled);
+                }
+                if (UObject* valueTxt = UMG::ResolveWeak(ctrl.valueTextWidget))
+                {
+                    UMG::SetTextBlockText(valueTxt, FormatSliderValue(ctrl, val));
+                }
+                if (UObject* row = UMG::ResolveWeak(ctrl.rowWidget))
+                {
+                    if (UObject* btnMinus = UMG::GetObjectProp(row, L"BTN_Minus"))
+                    {
+                        UMG::SetIsEnabled(btnMinus, itemState.enabled);
+                    }
+                    if (UObject* btnPlus = UMG::GetObjectProp(row, L"BTN_Plus"))
+                    {
+                        UMG::SetIsEnabled(btnPlus, itemState.enabled);
+                    }
+                }
+            }
+            else if (ctrl.type == ItemType::Button)
+            {
+                if (UObject* row = UMG::ResolveWeak(ctrl.rowWidget))
+                {
+                    UMG::CallSetEnableButton(row, itemState.enabled);
+                }
+                if (UObject* innerBtn = UMG::ResolveWeak(ctrl.interactiveWidget))
+                {
+                    UMG::SetIsEnabled(innerBtn, itemState.enabled);
+                }
+            }
+            else if (ctrl.type == ItemType::Info)
+            {
+                if (UObject* row = UMG::ResolveWeak(ctrl.valueTextWidget))
+                {
+                    UMG::CallUpdateTitle2(row, Utf8::ToWide(itemState.infoText));
+                }
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::PollActiveControls(InjectedViewState& state) -> void
+    {
+        for (auto& ctrl : state.controls)
+        {
+            if (ctrl.type == ItemType::Toggle || ctrl.type == ItemType::Select)
+            {
+                UObject* cb = UMG::ResolveWeak(ctrl.interactiveWidget);
+                if (!cb)
+                {
+                    continue;
+                }
+                const int32_t currentIdx = UMG::ComboGetSelectedIndex(cb);
+                if (currentIdx >= 0 && currentIdx != ctrl.lastComboIndex)
+                {
+                    ctrl.lastComboIndex = currentIdx;
+                    if (ctrl.type == ItemType::Toggle)
+                    {
+                        ConfigStore::Instance().SetValue(ctrl.modId, ctrl.key, currentIdx == 0, true, true);
+                    }
+                    else if (static_cast<size_t>(currentIdx) < ctrl.options.size())
+                    {
+                        ConfigStore::Instance().SetValue(ctrl.modId, ctrl.key, ctrl.options[static_cast<size_t>(currentIdx)], true, true);
+                    }
+                }
+            }
+            else if (ctrl.type == ItemType::Slider)
+            {
+                UObject* slider = UMG::ResolveWeak(ctrl.interactiveWidget);
+                if (!slider)
+                {
+                    continue;
+                }
+                const float currentNorm = std::clamp(UMG::SliderGetValue(slider, ctrl.lastSliderNorm), 0.0f, 1.0f);
+                if (std::abs(currentNorm - ctrl.lastSliderNorm) > 1e-4f)
+                {
+                    ctrl.lastSliderNorm = currentNorm;
+                    const double rawVal = ctrl.minValue + static_cast<double>(currentNorm) * (ctrl.maxValue - ctrl.minValue);
+                    double snapped = rawVal;
+                    if (ctrl.step > 1e-9)
+                    {
+                        snapped = ctrl.minValue + std::round((rawVal - ctrl.minValue) / ctrl.step) * ctrl.step;
+                        snapped = std::clamp(snapped, ctrl.minValue, ctrl.maxValue);
+                    }
+                    if (UObject* valueTxt = UMG::ResolveWeak(ctrl.valueTextWidget))
+                    {
+                        UMG::SetTextBlockText(valueTxt, FormatSliderValue(ctrl, snapped));
+                    }
+                    if (ctrl.integerOnly)
+                    {
+                        ConfigStore::Instance().SetValue(ctrl.modId, ctrl.key, static_cast<int64_t>(std::llround(snapped)), true, true);
+                    }
+                    else
+                    {
+                        ConfigStore::Instance().SetValue(ctrl.modId, ctrl.key, snapped, true, true);
+                    }
+                }
+            }
+        }
+    }
+} // namespace ModManagerCore

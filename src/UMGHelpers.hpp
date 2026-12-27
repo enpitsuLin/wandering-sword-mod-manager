@@ -1,0 +1,99 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+#pragma warning(disable : 4005)
+#include <Unreal/CoreUObject/UObject/Class.hpp>
+#include <Unreal/CoreUObject/UObject/UnrealType.hpp>
+#include <Unreal/FString.hpp>
+#include <Unreal/FText.hpp>
+#include <Unreal/FWeakObjectPtr.hpp>
+#include <Unreal/UObjectGlobals.hpp>
+#pragma warning(default : 4005)
+
+namespace ModManagerCore::UMG
+{
+    // ESlateVisibility values in UE 4.26
+    constexpr uint8_t VIS_VISIBLE = 0;
+    constexpr uint8_t VIS_COLLAPSED = 1;
+    constexpr uint8_t VIS_HIDDEN = 2;
+    constexpr uint8_t VIS_HIT_TEST_INVISIBLE = 3;
+    constexpr uint8_t VIS_SELF_HIT_TEST_INVISIBLE = 4;
+
+    // EHorizontalAlignment / EVerticalAlignment in UE 4.26
+    constexpr uint8_t ALIGN_FILL = 0;
+    constexpr uint8_t ALIGN_LEFT = 1;
+    constexpr uint8_t ALIGN_CENTER = 2;
+
+    auto IsValid(RC::Unreal::UObject* obj) -> bool;
+    auto MakeWeak(RC::Unreal::UObject* obj) -> RC::Unreal::FWeakObjectPtr;
+    auto ResolveWeak(const RC::Unreal::FWeakObjectPtr& weak) -> RC::Unreal::UObject*;
+
+    auto LoadAssetByPath(std::wstring_view assetPath) -> RC::Unreal::UObject*;
+    auto LoadClassByPath(std::wstring_view packagePath, std::wstring_view classPath) -> RC::Unreal::UClass*;
+    auto LoadTexture2DAsset(std::wstring_view packagePath) -> RC::Unreal::UObject*;
+    auto ImportTexture2DFromFile(RC::Unreal::UObject* worldContext, std::wstring_view absoluteFilePath) -> RC::Unreal::UObject*;
+
+    auto GetPlayerController() -> RC::Unreal::UObject*;
+    auto GetWorld(RC::Unreal::UObject* contextObject = nullptr) -> RC::Unreal::UObject*;
+
+    auto ConstructNativeWidget(std::wstring_view classPath, RC::Unreal::UObject* outer) -> RC::Unreal::UObject*;
+    auto CreateUserWidget(RC::Unreal::UClass* widgetClass, RC::Unreal::UObject* playerController) -> RC::Unreal::UObject*;
+
+    // Property access helpers (reflection-based, zero hardcoded offsets)
+    auto GetObjectProp(RC::Unreal::UObject* obj, std::wstring_view propName) -> RC::Unreal::UObject*;
+    auto GetInt32Prop(RC::Unreal::UObject* obj, std::wstring_view propName, int32_t fallback = 0) -> int32_t;
+    auto SetBoolProp(RC::Unreal::UObject* obj, std::wstring_view propName, bool value) -> bool;
+    auto SetFTextProp(RC::Unreal::UObject* obj, std::wstring_view propName, std::wstring_view text) -> bool;
+
+    // Multicast delegate helpers
+    auto ClearMulticastDelegate(RC::Unreal::UObject* obj, std::wstring_view propName) -> bool;
+    auto AddMulticastDelegate(RC::Unreal::UObject* obj, std::wstring_view propName, RC::Unreal::UObject* target, std::wstring_view funcName) -> bool;
+
+    // UWidget / UPanelWidget / UComboBoxString / USlider / UButton / JH NeoUI helpers
+    auto SetVisibility(RC::Unreal::UObject* widget, uint8_t visibility) -> bool;
+    auto SetIsEnabled(RC::Unreal::UObject* widget, bool enabled) -> bool;
+    auto IsHovered(RC::Unreal::UObject* widget) -> bool;
+    auto IsVisible(RC::Unreal::UObject* widget) -> bool;
+
+    auto AddChild(RC::Unreal::UObject* panel, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
+    auto AddChildToVerticalBox(RC::Unreal::UObject* vbox, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
+    auto AddChildToHorizontalBox(RC::Unreal::UObject* hbox, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
+    auto AddChildToOverlay(RC::Unreal::UObject* overlay, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
+    auto ClearChildren(RC::Unreal::UObject* panel) -> bool;
+    auto SetNamedSlotContent(RC::Unreal::UObject* namedSlot, RC::Unreal::UObject* content) -> bool;
+
+    auto SetSlotPadding(RC::Unreal::UObject* slot, float left, float top, float right, float bottom) -> bool;
+    auto SetSlotHorizontalAlignment(RC::Unreal::UObject* slot, uint8_t align) -> bool;
+    auto SetSlotVerticalAlignment(RC::Unreal::UObject* slot, uint8_t align) -> bool;
+    auto SetCanvasSlotSize(RC::Unreal::UObject* canvasSlot, float width, float height) -> bool;
+
+    auto SetActiveWidget(RC::Unreal::UObject* switcher, RC::Unreal::UObject* widget) -> bool;
+    auto GetActiveWidget(RC::Unreal::UObject* switcher) -> RC::Unreal::UObject*;
+    auto SetScrollOffset(RC::Unreal::UObject* scrollBox, float offset) -> bool;
+
+    auto SetTextBlockText(RC::Unreal::UObject* textBlock, std::wstring_view text) -> bool;
+    auto SetImageBrushFromTexture(RC::Unreal::UObject* image, RC::Unreal::UObject* texture, bool matchSize = false) -> bool;
+    auto MakeButtonTransparent(RC::Unreal::UObject* button) -> bool;
+
+    // ComboBoxString helpers
+    auto ComboClearOptions(RC::Unreal::UObject* combo) -> bool;
+    auto ComboAddOption(RC::Unreal::UObject* combo, std::wstring_view option) -> bool;
+    auto ComboSetSelectedIndex(RC::Unreal::UObject* combo, int32_t index) -> bool;
+    auto ComboGetSelectedIndex(RC::Unreal::UObject* combo) -> int32_t;
+
+    // Slider helpers
+    auto SliderSetValue(RC::Unreal::UObject* slider, float value) -> bool;
+    auto SliderGetValue(RC::Unreal::UObject* slider, float fallback = 0.0f) -> float;
+
+    // Wandering Sword (JH NeoUI) specific UFunction calls
+    auto CallUpdateTitle(RC::Unreal::UObject* widget, std::wstring_view title) -> bool;
+    auto CallUpdateTitle1(RC::Unreal::UObject* widget, std::wstring_view title) -> bool;
+    auto CallUpdateTitle2(RC::Unreal::UObject* widget, std::wstring_view title) -> bool;
+    auto CallSetEnableButton(RC::Unreal::UObject* btnT1, bool enabled) -> bool;
+    auto CallUpdateLockStatus(RC::Unreal::UObject* lockRow, bool locked) -> bool;
+    auto CallUpdateActiveStatus(RC::Unreal::UObject* tabBtn, bool isActive) -> bool;
+    auto CallSyncTabIndex(RC::Unreal::UObject* configView, int32_t tabIndex) -> bool;
+} // namespace ModManagerCore::UMG
