@@ -52,8 +52,8 @@ namespace ModManagerCore
         static auto BridgeSetEnabled(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeReset(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeResetAll(const RC::LuaMadeSimple::Lua& lua) -> int;
-        static auto BridgeUiToast(const RC::LuaMadeSimple::Lua& lua) -> int;
-        static auto BridgeUiBanner(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeUiNotify(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeUiAnnounce(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeUiItemAcquired(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeUiDialog(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeGameSubscribe(const RC::LuaMadeSimple::Lua& lua) -> int;

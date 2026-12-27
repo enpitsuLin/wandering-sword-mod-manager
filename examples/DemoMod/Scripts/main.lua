@@ -53,7 +53,7 @@ local function registerMenu()
                         label = "测试快捷键",
                         default = "F8",
                         onPress = function()
-                            ModCore.UI.Toast("DemoMod 快捷键已触发")
+                            ModCore.UI.Notify("DemoMod <cyan>快捷键</>已触发")
                         end,
                     },
                 },
@@ -77,10 +77,18 @@ local function registerMenu()
                     },
                     {
                         type = "button",
-                        key = "btn_toast",
-                        label = "弹出轻提示",
+                        key = "btn_notify",
+                        label = "弹出浮动提示",
                         onClick = function()
-                            ModCore.UI.Toast("来自 DemoMod 的原版浮动提示")
+                            ModCore.UI.Notify("来自 DemoMod 的<green>彩色</>浮动提示")
+                        end,
+                    },
+                    {
+                        type = "button",
+                        key = "btn_announce",
+                        label = "弹出居中通告",
+                        onClick = function()
+                            ModCore.UI.Announce("来自 DemoMod 的<gold>居中通告</>")
                         end,
                     },
                     {
@@ -90,10 +98,10 @@ local function registerMenu()
                         onClick = function()
                             ModCore.UI.Confirm({
                                 title = "确认重置",
-                                message = "确定要将 DemoMod 的配置恢复为默认值吗？",
+                                message = "确定要将 DemoMod 的配置恢复为<gold>默认值</>吗？",
                                 onConfirm = function()
                                     ModCore.Menu.Reset(MOD_ID, true)
-                                    ModCore.UI.Toast("DemoMod 已恢复默认配置")
+                                    ModCore.UI.Notify("DemoMod 已恢复<green>默认配置</>")
                                 end,
                             })
                         end,

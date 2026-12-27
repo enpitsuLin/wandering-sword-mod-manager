@@ -64,7 +64,7 @@ local function registerMenu()
                         end,
                         onPress = function()
                             if config.enabled then
-                                ModCore.UI.Toast("快捷键已触发")
+                                ModCore.UI.Notify("快捷键已<green>触发</>")
                             end
                         end,
                     },
@@ -158,25 +158,33 @@ registerMenu()
 
 所有方法均线程安全，由框架自动调度至 `GameThread` 执行。
 
-1. **`ModCore.UI.Toast(text, colorOrIndex?)`**
-   - 复用游戏原版 `JHNeoUICommonPopupMsgVM:Show_ItemAcquiredCommon` 播放屏幕浮动轻提示。
-   - `colorOrIndex` 支持预设语义色名、任意 `"#RRGGBB"` / `"#RRGGBBAA"` Hex 颜色，或原版整数调色板索引。
-2. **`ModCore.UI.Banner(text, color?)`**
-   - 复用游戏原版 `GlobalMessageModuleVM:ShowMessage`（`VE_GlobalMessage`）播放屏幕居中渐变横幅轻提醒（同原版“某某离开了队伍”样式）。
-   - `color` 支持预设语义色名或任意 `"#RRGGBB"` Hex 颜色（缺省为原版白色，自动避免污染后续原版横幅颜色）。
+1. **`ModCore.UI.Notify(text, colorOrIndex?)`**
+   - 复用游戏原版 `JHNeoUICommonPopupMsgVM:Show_ItemAcquiredCommon` 播放屏幕浮动轻通知。
+   - 支持**内联局部富文本颜色标签**（如 `"进城已自动恢复<green>气血</>、<cyan>真气</>与<gold>精力</>"`），同时 `colorOrIndex` 可指定未包裹文本的默认色名、`"#RRGGBB"` 或原版整数调色板索引。
+2. **`ModCore.UI.Announce(text, color?)`**
+   - 复用游戏原版 `GlobalMessageModuleVM:ShowMessage`（`VE_GlobalMessage`）播放屏幕居中渐变横幅通告（同原版“某某离开了队伍”样式）。
+   - 同样支持**内联局部富文本颜色标签**（如 `"过图<gold>自动存档</>成功"`）及整行默认色 `color`（缺省为原版白色，自动避免污染后续原版横幅颜色）。
 3. **`ModCore.UI.ItemAcquired(itemDefId, count?)`**
    - 复用原版 `Show_ItemAcquiredByItem`，弹出左侧带物品图标与名称的获得提示。
 4. **`ModCore.UI.Alert(title, message, onClose?)`**
-   - 弹出原版居中单按钮消息窗体（`BPCMP_JHAlert_Simple`），按 `ESC` 或点确定关闭。
+   - 弹出原版居中单按钮消息窗体（`BPCMP_JHAlert_Simple`），按 `ESC` 或点确定关闭，正文支持语义颜色标签。
 5. **`ModCore.UI.Confirm(options)`**
-   - 弹出原版居中双按钮确认框，支持字段：
+   - 弹出原版居中双按钮确认框，正文支持语义颜色标签，支持字段：
      - `title`（默认 `"确认"`）
      - `message`（正文内容）
      - `confirmText`（默认 `"确定"`）
      - `cancelText`（默认 `"取消"`）
      - `onConfirm()` / `onCancel()`（按 `ESC` 触发 `onCancel`）
 
-### 3.1 内置语义色名
+### 3.1 局部颜色标签与内置语义色名
+
+在 `Notify` / `Announce` 中支持用 `<色名>文字</>` 或 `<#RRGGBB>文字</>` 精准控制任意片段颜色（也支持嵌套与 `</色名>` 闭合）；`Alert` / `Confirm` 正文自动映射至游戏原版 `RichTextStyle-16` 语义色：
+
+```lua
+ModCore.UI.Notify("进城已自动恢复<green>气血</>、<cyan>真气</>与<gold>精力</>")
+ModCore.UI.Announce("过图<gold>自动存档</>成功")
+ModCore.UI.Announce("<#FF77AA>自定义粉色</>与<#66E0FF>青色</>混排")
+```
 
 | 色名 | 含义 | 色值 |
 |---|---|---|

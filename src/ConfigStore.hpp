@@ -52,15 +52,15 @@ namespace ModManagerCore
 
     enum class UiCommandType : uint8_t
     {
-        Toast,
-        Banner,
+        Notify,
+        Announce,
         ItemAcquired,
         Dialog,
     };
 
     struct UiCommand
     {
-        UiCommandType type{UiCommandType::Toast};
+        UiCommandType type{UiCommandType::Notify};
         std::string text{};
         std::string color{};
         int32_t intArg1{0};

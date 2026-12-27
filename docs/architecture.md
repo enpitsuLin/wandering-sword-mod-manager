@@ -62,11 +62,11 @@ def.title = "我的 C++ 插件";
 def.order = 50;
 // 填充 sections / items 后调用：
 ModManagerCore::RegisterMod(std::move(def));
-ModManagerCore::ShowToast("MyCppMod 已加载");
+ModManagerCore::ShowNotify("MyCppMod <green>已加载</>");
 ```
 
 ## 5. 演进历程
 
 1. **v1.0**：原生「MOD管理」页签、5 类基础控件、JSON 持久化、Linux `xwin` 交叉编译与 Windows CI。
-2. **v1.1**：`require("ModManagerCore")` 模块化、LuaLS `---@meta` 类型声明、原版 `BPVE_InputMappingItem2` 键位控件与 C++ 全局热键引擎、`ModCore.UI`（`Toast` / `ItemAcquired` / `Alert` / `Confirm`）、右下角「重置」按钮、分组默认折叠与滑块单位后缀。
+2. **v1.1**：`require("ModManagerCore")` 模块化、LuaLS `---@meta` 类型声明、原版 `BPVE_InputMappingItem2` 键位控件与 C++ 全局热键引擎、`ModCore.UI`（`Notify` / `Announce` / `ItemAcquired` / `Alert` / `Confirm` 及局部富文本色彩渲染）、右下角「重置」按钮、分组默认折叠与滑块单位后缀。
 3. **v1.2**：`ModCore.Game` 生命周期事件总线与状态缓存、`ModCore.Table` DataTable 热修与无损还原 API，以及全部 7 个实战模组重构瘦身。

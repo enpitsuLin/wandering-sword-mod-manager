@@ -166,8 +166,9 @@ namespace ModManagerCore
         ActiveDialogState m_activeDialog{};
         bool m_prevDialogEscDown{false};
 
-        // Pending custom colors for queued Toast / Banner messages
-        std::deque<PendingTextColor> m_pendingToastColors{};
-        std::deque<PendingTextColor> m_pendingBannerColors{};
+        // Pending default colors for queued Notify / Announce messages + reusable inline rich-text containers
+        std::deque<PendingTextColor> m_pendingNotifyColors{};
+        std::deque<PendingTextColor> m_pendingAnnounceColors{};
+        std::unordered_map<RC::Unreal::UObject*, RC::Unreal::FWeakObjectPtr> m_richTextBoxes{};
     };
 } // namespace ModManagerCore

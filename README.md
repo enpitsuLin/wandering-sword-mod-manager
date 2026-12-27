@@ -6,7 +6,7 @@
 
 1. **原生设置页无缝注入**：在游戏设置菜单（`BPMV_ConfigView2`）注入「**MOD管理**」页签（自定义齿轮图标）、折叠分组与右下角「重置」按钮，交互与视觉风格同原版一致。
 2. **模块化 Lua API**：通过 `local ModCore = require("ModManagerCore")` 提供 `Menu` / `UI` / `Game` / `Table` 四个子模块，零全局污染，附带完整 LuaLS 自动补全类型文件（`types/ModManagerCore.lua`），支持 `Ctrl+R` 热重载自动清理。
-3. **内置控件与引擎能力**：支持 `toggle`、`select`、`slider`（带单位后缀）、`keybind`（原版样式改键 + C++ 全局热键引擎）、`button`、`info`，以及 `Toast` / `ItemAcquired` / `Alert` / `Confirm` 原版 UI 提示与弹窗。
+3. **内置控件与引擎能力**：支持 `toggle`、`select`、`slider`（带单位后缀）、`keybind`（原版样式改键 + C++ 全局热键引擎）、`button`、`info`，以及 `Notify` / `Announce` / `ItemAcquired` / `Alert` / `Confirm` 原版 UI 通知与弹窗（支持局部富文本颜色标签）。
 4. **生命周期事件与数据表热修**：提供 `ModCore.Game` 统一事件总线（过图/场景/战斗/读档）与 `ModCore.Table` DataTable 热修与无损还原，大幅减少 Mod 样板代码。
 
 ## 文档导航
@@ -16,11 +16,11 @@
 
 ## 示例模组（`examples/`）
 
-1. [`DemoMod`](examples/DemoMod/Scripts/main.lua)：全功能 API 演示（含 `Toast` / `Confirm` 弹窗）
+1. [`DemoMod`](examples/DemoMod/Scripts/main.lua)：全功能 API 演示（含局部彩色 `Notify` / `Announce` / `Confirm`）
 2. [`AutoFishingMod`](examples/AutoFishingMod/Scripts/main.lua)：自动钓鱼（开关 + 带 `ms` 后缀延迟滑块）
-3. [`TownAutoHealMod`](examples/TownAutoHealMod/Scripts/main.lua)：进城自动回满（开关 + 触发条件 + 进城 `Toast` 提示）
-4. [`CourierStationMod`](examples/CourierStationMod/Scripts/main.lua)：驿站快捷与免费（原版样式 `keybind` 自定义键位 + 免费开关与原价恢复）
-5. [`AutoSaveMod`](examples/AutoSaveMod/Scripts/main.lua)：过图自动存档（开关 + 过图存档 `Toast` 提示）
+3. [`TownAutoHealMod`](examples/TownAutoHealMod/Scripts/main.lua)：进城自动回满（开关 + 触发条件 + 进城彩色 `Notify` 提示）
+4. [`CourierStationMod`](examples/CourierStationMod/Scripts/main.lua)：驿站快捷与免费（原版样式 `keybind` 自定义键位 + `ModCore.Table` 免费传送与原价恢复）
+5. [`AutoSaveMod`](examples/AutoSaveMod/Scripts/main.lua)：过图自动存档（开关 + 过图金色 `Announce` 居中横幅）
 6. [`CompareFullLootMod`](examples/CompareFullLootMod/Scripts/main.lua)：切磋全掉落（全掉落开关 + `ModCore.UI.ItemAcquired`）
 7. [`SleepSoundMod`](examples/SleepSoundMod/Scripts/main.lua)：睡眠音效（开关 + 带 `%` 后缀音量滑块）
 8. [`DebugTraceMod`](examples/DebugTraceMod/Scripts/main.lua)：调试函数追踪（默认折叠 `collapsed = true` + 按需延迟挂钩）

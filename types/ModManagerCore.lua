@@ -96,17 +96,17 @@ function Menu.ResetAll(triggerCallbacks) end
 ---@class ModCoreUIModule
 local UI = {}
 
----弹出原版风格浮动轻提示（自动排队播放动画）
----@param text string 提示文案
----@param colorOrIndex? ModCoreColorName | string | integer 预设色名、"#RRGGBB" 十六进制色，或原版颜色索引
+---弹出原版风格浮动轻通知（支持局部富文本标签如 "<green>气血</>与<#FFD700>精力</>"）
+---@param text string 提示文案，支持内联颜色标签
+---@param colorOrIndex? ModCoreColorName | string | integer 未包裹文本的默认色名、"#RRGGBB" 或原版颜色索引
 ---@return boolean
-function UI.Toast(text, colorOrIndex) end
+function UI.Notify(text, colorOrIndex) end
 
----弹出原版屏幕居中渐变横幅轻提醒（同“某某加入了队伍”样式）
----@param text string 提示文案
----@param color? ModCoreColorName | string 预设色名或 "#RRGGBB" 十六进制色（默认原版白色）
+---弹出原版屏幕居中渐变横幅通告（同“某某离开了队伍”样式，支持局部颜色标签）
+---@param text string 提示文案，支持内联颜色标签如 "过图<gold>自动存档</>成功"
+---@param color? ModCoreColorName | string 未包裹文本的默认色名或 "#RRGGBB"（默认原版白色）
 ---@return boolean
-function UI.Banner(text, color) end
+function UI.Announce(text, color) end
 
 ---弹出原版左侧获得物品提示
 ---@param itemDefId integer 物品定义 ID

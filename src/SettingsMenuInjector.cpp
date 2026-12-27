@@ -181,6 +181,165 @@ namespace ModManagerCore
             return std::nullopt;
         }
 
+        struct RichTextSpan
+        {
+            std::wstring text{};
+            std::optional<LinearRgba> color{};
+        };
+
+        struct ParsedRichText
+        {
+            bool hasTags{false};
+            std::vector<RichTextSpan> spans{};
+        };
+
+        auto ParseRichText(std::wstring_view raw) -> ParsedRichText
+        {
+            ParsedRichText out{};
+            std::vector<LinearRgba> colorStack{};
+            std::wstring buffer{};
+
+            auto flush = [&]() {
+                if (!buffer.empty())
+                {
+                    RichTextSpan span{};
+                    span.text = std::move(buffer);
+                    if (!colorStack.empty())
+                    {
+                        span.color = colorStack.back();
+                    }
+                    out.spans.push_back(std::move(span));
+                    buffer.clear();
+                }
+            };
+
+            size_t i = 0;
+            while (i < raw.size())
+            {
+                if (raw[i] == L'<')
+                {
+                    const size_t closePos = raw.find(L'>', i + 1);
+                    if (closePos != std::wstring_view::npos && closePos > i + 1 && (closePos - i) <= 24)
+                    {
+                        const std::wstring_view tagW = raw.substr(i + 1, closePos - i - 1);
+                        if (tagW[0] == L'/')
+                        {
+                            // Closing tag: </> or </gold> or </color>
+                            flush();
+                            if (!colorStack.empty())
+                            {
+                                colorStack.pop_back();
+                            }
+                            out.hasTags = true;
+                            i = closePos + 1;
+                            continue;
+                        }
+
+                        // ASCII color name or #RRGGBB / #RRGGBBAA
+                        bool allAscii = true;
+                        std::string tagAscii{};
+                        tagAscii.reserve(tagW.size());
+                        for (const wchar_t ch : tagW)
+                        {
+                            if (ch > 0x7F)
+                            {
+                                allAscii = false;
+                                break;
+                            }
+                            tagAscii.push_back(static_cast<char>(ch));
+                        }
+                        if (allAscii)
+                        {
+                            if (auto parsedColor = ParseColorString(tagAscii); parsedColor.has_value())
+                            {
+                                flush();
+                                colorStack.push_back(*parsedColor);
+                                out.hasTags = true;
+                                i = closePos + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                buffer.push_back(raw[i]);
+                ++i;
+            }
+            flush();
+            return out;
+        }
+
+        // Translate our semantic tags (<red>, <green>, <gold>, <blue>, <orange>, <purple>, </xxx>)
+        // into native RichTextStyle-16 tags (<R>, <G>, <Y>, <B>, <DY>, <P>, </>) for Alert/Confirm TXT_Desc.
+        auto TranslateToNativeRichText(const std::string& raw) -> std::string
+        {
+            std::string out{};
+            out.reserve(raw.size() + 16);
+            size_t i = 0;
+            while (i < raw.size())
+            {
+                if (raw[i] == '<')
+                {
+                    const size_t closePos = raw.find('>', i + 1);
+                    if (closePos != std::string::npos && closePos > i + 1 && (closePos - i) <= 24)
+                    {
+                        std::string tag = raw.substr(i + 1, closePos - i - 1);
+                        if (!tag.empty() && tag[0] == '/')
+                        {
+                            out.append("</>");
+                            i = closePos + 1;
+                            continue;
+                        }
+                        std::string lower = tag;
+                        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                        const char* mapped = nullptr;
+                        if (lower == "red" || lower == "error" || lower == "danger") mapped = "R";
+                        else if (lower == "green" || lower == "success") mapped = "G";
+                        else if (lower == "blue" || lower == "cyan" || lower == "info") mapped = "B";
+                        else if (lower == "gold" || lower == "yellow") mapped = "Y";
+                        else if (lower == "orange" || lower == "warning") mapped = "DY";
+                        else if (lower == "purple" || lower == "epic") mapped = "P";
+                        if (mapped)
+                        {
+                            out.push_back('<');
+                            out.append(mapped);
+                            out.push_back('>');
+                            i = closePos + 1;
+                            continue;
+                        }
+                    }
+                }
+                out.push_back(raw[i]);
+                ++i;
+            }
+            return out;
+        }
+
+        auto PopulateRichBox(UObject* richBox, UObject* owner, UObject* templateTextBlock, const ParsedRichText& parsed, const LinearRgba& fallbackColor) -> void
+        {
+            UMG::ClearChildren(richBox);
+            for (const auto& span : parsed.spans)
+            {
+                if (span.text.empty())
+                {
+                    continue;
+                }
+                UObject* tb = UMG::ConstructNativeWidget(L"/Script/UMG.TextBlock", owner);
+                if (!tb)
+                {
+                    continue;
+                }
+                UMG::CopyTextBlockStyle(templateTextBlock, tb);
+                UMG::SetTextBlockText(tb, span.text);
+                const LinearRgba c = span.color.value_or(fallbackColor);
+                UMG::SetTextBlockColor(tb, c.r, c.g, c.b, c.a);
+                UMG::SetVisibility(tb, UMG::VIS_HIT_TEST_INVISIBLE);
+                if (UObject* slot = UMG::AddChildToHorizontalBox(richBox, tb))
+                {
+                    UMG::SetSlotVerticalAlignment(slot, UMG::ALIGN_CENTER);
+                }
+            }
+        }
+
         auto EstimateButtonWidth(std::wstring_view label) -> float
         {
             float textWidth = 0.0f;
@@ -330,7 +489,7 @@ namespace ModManagerCore
 
         const FName fnName = function->GetNamePrivate();
 
-        // Handle BPVE_MicroPopupMsg (Toast) and VE_GlobalMessage (Banner) EVT_StartShow
+        // Handle BPVE_MicroPopupMsg (Notify) and VE_GlobalMessage (Announce) EVT_StartShow
         if (fnName == startShowName && params)
         {
             if (UClass* cls = context->GetClassPrivate(); UMG::IsValid(cls))
@@ -382,18 +541,66 @@ namespace ModManagerCore
                             UMG::SetVisibility(txtNum, UMG::VIS_HIT_TEST_INVISIBLE);
                         }
                     }
-                    if (!m_pendingToastColors.empty() && !msgContent.empty())
+
+                    std::optional<LinearRgba> defaultColor{};
+                    if (!m_pendingNotifyColors.empty() && !msgContent.empty())
                     {
-                        for (auto it = m_pendingToastColors.begin(); it != m_pendingToastColors.end(); ++it)
+                        for (auto it = m_pendingNotifyColors.begin(); it != m_pendingNotifyColors.end(); ++it)
                         {
                             if (it->text == msgContent)
                             {
-                                if (UObject* txtMain = UMG::GetObjectProp(context, L"TXT_Main"))
-                                {
-                                    UMG::SetTextBlockColor(txtMain, it->r, it->g, it->b, it->a);
-                                }
-                                m_pendingToastColors.erase(it);
+                                defaultColor = LinearRgba{it->r, it->g, it->b, it->a};
+                                m_pendingNotifyColors.erase(it);
                                 break;
+                            }
+                        }
+                    }
+
+                    UObject* txtMain = UMG::GetObjectProp(context, L"TXT_Main");
+                    UObject* ctMain = UMG::GetObjectProp(context, L"CT_Main");
+                    UObject* existingRichBox = nullptr;
+                    if (auto rbIt = m_richTextBoxes.find(context); rbIt != m_richTextBoxes.end())
+                    {
+                        existingRichBox = UMG::ResolveWeak(rbIt->second);
+                    }
+
+                    const ParsedRichText parsed = ParseRichText(msgContent);
+                    if (parsed.hasTags && txtMain && ctMain)
+                    {
+                        UObject* richBox = existingRichBox;
+                        if (!richBox)
+                        {
+                            richBox = UMG::ConstructNativeWidget(L"/Script/UMG.HorizontalBox", context);
+                            if (richBox)
+                            {
+                                if (UObject* slot = UMG::AddChildToHorizontalBox(ctMain, richBox))
+                                {
+                                    UMG::SetSlotVerticalAlignment(slot, UMG::ALIGN_CENTER);
+                                    UMG::SetSlotPadding(slot, 0.0f, 0.0f, 10.0f, 0.0f);
+                                }
+                                m_richTextBoxes[context] = UMG::MakeWeak(richBox);
+                            }
+                        }
+                        if (richBox)
+                        {
+                            const LinearRgba baseColor = defaultColor.value_or(LinearRgba{0.94f, 0.92f, 0.86f, 1.0f});
+                            PopulateRichBox(richBox, context, txtMain, parsed, baseColor);
+                            UMG::SetVisibility(txtMain, UMG::VIS_COLLAPSED);
+                            UMG::SetVisibility(richBox, UMG::VIS_HIT_TEST_INVISIBLE);
+                        }
+                    }
+                    else
+                    {
+                        if (existingRichBox)
+                        {
+                            UMG::SetVisibility(existingRichBox, UMG::VIS_COLLAPSED);
+                        }
+                        if (txtMain)
+                        {
+                            UMG::SetVisibility(txtMain, UMG::VIS_HIT_TEST_INVISIBLE);
+                            if (defaultColor.has_value())
+                            {
+                                UMG::SetTextBlockColor(txtMain, defaultColor->r, defaultColor->g, defaultColor->b, defaultColor->a);
                             }
                         }
                     }
@@ -416,27 +623,66 @@ namespace ModManagerCore
                         break;
                     }
 
-                    if (UObject* txtBlock = UMG::GetObjectProp(context, L"TextBlock_173"))
+                    std::optional<LinearRgba> defaultColor{};
+                    if (!m_pendingAnnounceColors.empty() && !msgText.empty())
                     {
-                        bool appliedCustom = false;
-                        if (!m_pendingBannerColors.empty() && !msgText.empty())
+                        for (auto it = m_pendingAnnounceColors.begin(); it != m_pendingAnnounceColors.end(); ++it)
                         {
-                            for (auto it = m_pendingBannerColors.begin(); it != m_pendingBannerColors.end(); ++it)
+                            if (it->text == msgText)
                             {
-                                if (it->text == msgText)
-                                {
-                                    UMG::SetTextBlockColor(txtBlock, it->r, it->g, it->b, it->a);
-                                    m_pendingBannerColors.erase(it);
-                                    appliedCustom = true;
-                                    break;
-                                }
+                                defaultColor = LinearRgba{it->r, it->g, it->b, it->a};
+                                m_pendingAnnounceColors.erase(it);
+                                break;
                             }
                         }
-                        if (!appliedCustom)
+                    }
+
+                    UObject* txtBlock = UMG::GetObjectProp(context, L"TextBlock_173");
+                    UObject* solidBg = UMG::GetObjectProp(context, L"SolidBG");
+                    UObject* existingRichBox = nullptr;
+                    if (auto rbIt = m_richTextBoxes.find(context); rbIt != m_richTextBoxes.end())
+                    {
+                        existingRichBox = UMG::ResolveWeak(rbIt->second);
+                    }
+
+                    const ParsedRichText parsed = ParseRichText(msgText);
+                    if (parsed.hasTags && txtBlock && solidBg)
+                    {
+                        UObject* richBox = existingRichBox;
+                        if (!richBox)
                         {
-                            // Reset pooled VE_GlobalMessage back to default white for native game banners
-                            UMG::SetTextBlockColor(txtBlock, 1.0f, 1.0f, 1.0f, 1.0f);
+                            richBox = UMG::ConstructNativeWidget(L"/Script/UMG.HorizontalBox", context);
+                            if (richBox)
+                            {
+                                m_richTextBoxes[context] = UMG::MakeWeak(richBox);
+                            }
                         }
+                        if (richBox)
+                        {
+                            const LinearRgba baseColor = defaultColor.value_or(LinearRgba{1.0f, 1.0f, 1.0f, 1.0f});
+                            PopulateRichBox(richBox, context, txtBlock, parsed, baseColor);
+                            UMG::SetVisibility(richBox, UMG::VIS_HIT_TEST_INVISIBLE);
+                            if (UObject* borderSlot = UMG::SetBorderContent(solidBg, richBox))
+                            {
+                                UMG::SetSlotHorizontalAlignment(borderSlot, UMG::ALIGN_CENTER);
+                                UMG::SetSlotVerticalAlignment(borderSlot, UMG::ALIGN_CENTER);
+                                UMG::SetSlotPadding(borderSlot, 40.0f, 0.0f, 40.0f, 0.0f);
+                            }
+                        }
+                    }
+                    else if (txtBlock)
+                    {
+                        if (solidBg && existingRichBox)
+                        {
+                            if (UObject* borderSlot = UMG::SetBorderContent(solidBg, txtBlock))
+                            {
+                                UMG::SetSlotHorizontalAlignment(borderSlot, UMG::ALIGN_CENTER);
+                                UMG::SetSlotVerticalAlignment(borderSlot, UMG::ALIGN_CENTER);
+                                UMG::SetSlotPadding(borderSlot, 40.0f, 0.0f, 40.0f, 0.0f);
+                            }
+                        }
+                        const LinearRgba c = defaultColor.value_or(LinearRgba{1.0f, 1.0f, 1.0f, 1.0f});
+                        UMG::SetTextBlockColor(txtBlock, c.r, c.g, c.b, c.a);
                     }
                     return;
                 }
@@ -1067,7 +1313,7 @@ namespace ModManagerCore
                                     opts.showCancel = true;
                                     opts.onConfirm = []() {
                                         ConfigStore::Instance().ResetAll(true);
-                                        ShowToast("已恢复全部 MOD 默认配置", "green");
+                                        ShowNotify("已恢复全部 MOD <green>默认配置</>");
                                     };
                                     ShowConfirm(std::move(opts));
                                 },
@@ -2030,31 +2276,31 @@ namespace ModManagerCore
         auto commands = ConfigStore::Instance().DrainUiCommands();
         for (auto& cmd : commands)
         {
-            if (cmd.type == UiCommandType::Toast)
+            if (cmd.type == UiCommandType::Notify)
             {
                 const std::wstring wideText = Utf8::ToWide(cmd.text);
                 if (auto rgba = ParseColorString(cmd.color); rgba.has_value())
                 {
-                    if (m_pendingToastColors.size() >= 32)
+                    if (m_pendingNotifyColors.size() >= 32)
                     {
-                        m_pendingToastColors.pop_front();
+                        m_pendingNotifyColors.pop_front();
                     }
-                    m_pendingToastColors.push_back({wideText, rgba->r, rgba->g, rgba->b, rgba->a});
+                    m_pendingNotifyColors.push_back({wideText, rgba->r, rgba->g, rgba->b, rgba->a});
                 }
-                UMG::ShowNativeToast(wideText, cmd.intArg1);
+                UMG::ShowNativeNotify(wideText, cmd.intArg1);
             }
-            else if (cmd.type == UiCommandType::Banner)
+            else if (cmd.type == UiCommandType::Announce)
             {
                 const std::wstring wideText = Utf8::ToWide(cmd.text);
                 if (auto rgba = ParseColorString(cmd.color); rgba.has_value())
                 {
-                    if (m_pendingBannerColors.size() >= 32)
+                    if (m_pendingAnnounceColors.size() >= 32)
                     {
-                        m_pendingBannerColors.pop_front();
+                        m_pendingAnnounceColors.pop_front();
                     }
-                    m_pendingBannerColors.push_back({wideText, rgba->r, rgba->g, rgba->b, rgba->a});
+                    m_pendingAnnounceColors.push_back({wideText, rgba->r, rgba->g, rgba->b, rgba->a});
                 }
-                UMG::ShowNativeBanner(wideText);
+                UMG::ShowNativeAnnounce(wideText);
             }
             else if (cmd.type == UiCommandType::ItemAcquired)
             {
@@ -2104,7 +2350,7 @@ namespace ModManagerCore
         if (UObject* descTxt = UMG::GetObjectProp(dialog, L"TXT_Desc"))
         {
             UMG::SetVisibility(descTxt, UMG::VIS_HIT_TEST_INVISIBLE);
-            UMG::SetTextBlockText(descTxt, Utf8::ToWide(options.message));
+            UMG::SetTextBlockText(descTxt, Utf8::ToWide(TranslateToNativeRichText(options.message)));
         }
 
         ActiveDialogState dlgState{};

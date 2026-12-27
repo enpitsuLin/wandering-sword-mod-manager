@@ -69,8 +69,8 @@ namespace ModManagerCore
     local nativeSetEnabled = __ModCore_NativeSetEnabled
     local nativeReset = __ModCore_NativeReset
     local nativeResetAll = __ModCore_NativeResetAll
-    local nativeUiToast = __ModCore_NativeUiToast
-    local nativeUiBanner = __ModCore_NativeUiBanner
+    local nativeUiNotify = __ModCore_NativeUiNotify
+    local nativeUiAnnounce = __ModCore_NativeUiAnnounce
     local nativeUiItemAcquired = __ModCore_NativeUiItemAcquired
     local nativeUiDialog = __ModCore_NativeUiDialog
     local nativeGameSubscribe = __ModCore_NativeGameSubscribe
@@ -85,8 +85,8 @@ namespace ModManagerCore
     __ModCore_NativeSetEnabled = nil
     __ModCore_NativeReset = nil
     __ModCore_NativeResetAll = nil
-    __ModCore_NativeUiToast = nil
-    __ModCore_NativeUiBanner = nil
+    __ModCore_NativeUiNotify = nil
+    __ModCore_NativeUiAnnounce = nil
     __ModCore_NativeUiItemAcquired = nil
     __ModCore_NativeUiDialog = nil
     __ModCore_NativeGameSubscribe = nil
@@ -409,15 +409,15 @@ namespace ModManagerCore
         },
 
         UI = {
-            Toast = function(text, colorOrIndex)
+            Notify = function(text, colorOrIndex)
                 if type(colorOrIndex) == "string" then
-                    return nativeUiToast(tostring(text or ""), colorOrIndex, 0)
+                    return nativeUiNotify(tostring(text or ""), colorOrIndex, 0)
                 end
-                return nativeUiToast(tostring(text or ""), "", tonumber(colorOrIndex) or 0)
+                return nativeUiNotify(tostring(text or ""), "", tonumber(colorOrIndex) or 0)
             end,
 
-            Banner = function(text, color)
-                return nativeUiBanner(tostring(text or ""), type(color) == "string" and color or "")
+            Announce = function(text, color)
+                return nativeUiAnnounce(tostring(text or ""), type(color) == "string" and color or "")
             end,
 
             ItemAcquired = function(itemDefId, count)
@@ -596,8 +596,8 @@ end
         lua.register_function("__ModCore_NativeSetEnabled", &LuaBridge::BridgeSetEnabled);
         lua.register_function("__ModCore_NativeReset", &LuaBridge::BridgeReset);
         lua.register_function("__ModCore_NativeResetAll", &LuaBridge::BridgeResetAll);
-        lua.register_function("__ModCore_NativeUiToast", &LuaBridge::BridgeUiToast);
-        lua.register_function("__ModCore_NativeUiBanner", &LuaBridge::BridgeUiBanner);
+        lua.register_function("__ModCore_NativeUiNotify", &LuaBridge::BridgeUiNotify);
+        lua.register_function("__ModCore_NativeUiAnnounce", &LuaBridge::BridgeUiAnnounce);
         lua.register_function("__ModCore_NativeUiItemAcquired", &LuaBridge::BridgeUiItemAcquired);
         lua.register_function("__ModCore_NativeUiDialog", &LuaBridge::BridgeUiDialog);
         lua.register_function("__ModCore_NativeGameSubscribe", &LuaBridge::BridgeGameSubscribe);
@@ -943,7 +943,7 @@ end
         return 1;
     }
 
-    auto LuaBridge::BridgeUiToast(const RC::LuaMadeSimple::Lua& lua) -> int
+    auto LuaBridge::BridgeUiNotify(const RC::LuaMadeSimple::Lua& lua) -> int
     {
         if (lua.get_stack_size() < 1 || !lua.is_string(1))
         {
@@ -961,12 +961,12 @@ end
         {
             colorIndex = static_cast<int32_t>(lua.get_integer(1));
         }
-        ShowToast(text, color, colorIndex);
+        ShowNotify(text, color, colorIndex);
         lua.set_bool(true);
         return 1;
     }
 
-    auto LuaBridge::BridgeUiBanner(const RC::LuaMadeSimple::Lua& lua) -> int
+    auto LuaBridge::BridgeUiAnnounce(const RC::LuaMadeSimple::Lua& lua) -> int
     {
         if (lua.get_stack_size() < 1 || !lua.is_string(1))
         {
@@ -979,7 +979,7 @@ end
         {
             color = std::string(lua.get_string(1));
         }
-        ShowBanner(text, color);
+        ShowAnnounce(text, color);
         lua.set_bool(true);
         return 1;
     }

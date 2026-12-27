@@ -1048,6 +1048,59 @@ namespace ModManagerCore::UMG
         return true;
     }
 
+    auto CopyTextBlockStyle(UObject* srcText, UObject* dstText) -> bool
+    {
+        if (!IsValid(srcText) || !IsValid(dstText))
+        {
+            return false;
+        }
+
+        auto copyViaSetter = [&](std::wstring_view propName, std::wstring_view setterName) {
+            FProperty* srcProp = srcText->GetPropertyByNameInChain(propName.data());
+            UFunction* setFn = FindFunctionOnObject(dstText, setterName);
+            if (!srcProp || !setFn)
+            {
+                return;
+            }
+            ParamBuffer params{setFn};
+            FProperty* dstArgProp = params.GetInputParam(0);
+            if (!dstArgProp)
+            {
+                return;
+            }
+            void* srcVal = srcProp->ContainerPtrToValuePtr<void>(srcText);
+            void* dstVal = dstArgProp->ContainerPtrToValuePtr<void>(params.Raw());
+            if (srcVal && dstVal)
+            {
+                dstArgProp->CopyCompleteValue(dstVal, srcVal);
+                dstText->ProcessEvent(setFn, params.Raw());
+            }
+        };
+
+        copyViaSetter(L"Font", L"SetFont");
+        copyViaSetter(L"ShadowOffset", L"SetShadowOffset");
+        copyViaSetter(L"ShadowColorAndOpacity", L"SetShadowColorAndOpacity");
+        return true;
+    }
+
+    auto SetBorderContent(UObject* border, UObject* content) -> UObject*
+    {
+        if (!IsValid(border) || !IsValid(content))
+        {
+            return nullptr;
+        }
+        UFunction* fn = FindFunctionOnObject(border, L"SetContent");
+        if (!fn)
+        {
+            return nullptr;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<UObject*>(0, content);
+        border->ProcessEvent(fn, params.Raw());
+        UObject* slot = params.GetReturn<UObject*>(nullptr);
+        return IsValid(slot) ? slot : nullptr;
+    }
+
     auto SetImageBrushFromTexture(UObject* image, UObject* texture, bool matchSize) -> bool
     {
         if (!IsValid(texture))
@@ -1277,7 +1330,7 @@ namespace ModManagerCore::UMG
         return true;
     }
 
-    auto ShowNativeToast(std::wstring_view message, int32_t colorIndex) -> bool
+    auto ShowNativeNotify(std::wstring_view message, int32_t colorIndex) -> bool
     {
         UObject* popupVM = UObjectGlobals::FindFirstOf(STR("JHNeoUICommonPopupMsgVM"));
         if (!IsValid(popupVM))
@@ -1329,7 +1382,7 @@ namespace ModManagerCore::UMG
         return true;
     }
 
-    auto ShowNativeBanner(std::wstring_view message) -> bool
+    auto ShowNativeAnnounce(std::wstring_view message) -> bool
     {
         UObject* globalMsgVM = UObjectGlobals::FindFirstOf(STR("GlobalMessageModuleVM"));
         if (!IsValid(globalMsgVM))

@@ -46,7 +46,7 @@ local function tryAutoSave()
     if isValid(saveManager) then
         saveManager:AutoSave()
         log("auto save succeeded")
-        ModCore.UI.Banner("过图自动存档成功", "gold")
+        ModCore.UI.Announce("过图<gold>自动存档</>成功")
         return true
     end
     return false
