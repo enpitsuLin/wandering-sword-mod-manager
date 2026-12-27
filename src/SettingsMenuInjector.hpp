@@ -2,6 +2,7 @@
 
 #include "ConfigStore.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -51,8 +52,11 @@ namespace ModManagerCore
         {
             RC::Unreal::FWeakObjectPtr configView{};
             RC::Unreal::FWeakObjectPtr visualTabBtn{};
+            RC::Unreal::FWeakObjectPtr modHitBtn{};
             RC::Unreal::FWeakObjectPtr modPageRoot{};
             bool isModTabActive{false};
+            bool wasModBtnHovered{false};
+            std::array<bool, 6> wasOrigTabHovered{false, false, false, false, false, false};
             uint64_t builtStructureVersion{0};
             uint64_t syncedValueVersion{0};
 
@@ -74,8 +78,8 @@ namespace ModManagerCore
 
         auto ApplyModTabVisuals(RC::Unreal::UObject* visualTab, RC::Unreal::UObject* worldContext) -> void;
         auto SetModTabActive(InjectedViewState& state, bool isActive) -> void;
-        auto ActivateModTab(InjectedViewState& state, RC::Unreal::UObject* configView) -> void;
-        auto RestoreOriginalTab(InjectedViewState& state, RC::Unreal::UObject* configView, RC::Unreal::UObject* origBtn) -> void;
+        auto ActivateModTab(InjectedViewState& state, RC::Unreal::UObject* configView, const wchar_t* reason) -> void;
+        auto RestoreOriginalTab(InjectedViewState& state, RC::Unreal::UObject* configView, RC::Unreal::UObject* origBtn, const wchar_t* reason) -> void;
 
         auto BindButtonProxy(RC::Unreal::UObject* uButton,
                              std::wstring_view delegateName,

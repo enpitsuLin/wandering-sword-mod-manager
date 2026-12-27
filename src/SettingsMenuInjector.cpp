@@ -264,7 +264,7 @@ namespace ModManagerCore
             {
                 if (UObject* view = UMG::ResolveWeak(state->configView))
                 {
-                    RestoreOriginalTab(*state, view, context);
+                    RestoreOriginalTab(*state, view, context, L"HandleMainBtn");
                 }
             }
             return;
@@ -354,39 +354,61 @@ namespace ModManagerCore
 
     auto SettingsMenuInjector::ReconcileTabFocusState(InjectedViewState& state, UObject* configView) -> void
     {
-        if (!state.isModTabActive)
+        if (!UMG::IsVisible(configView))
         {
+            state.wasModBtnHovered = false;
+            state.wasOrigTabHovered.fill(false);
             return;
         }
 
-        // Guard 1: If the WidgetSwitcher switched away from our mod page (e.g. window re-open or Alt+Tab reset)
-        UObject* switcher = UMG::GetObjectProp(configView, L"CT_Contents");
-        UObject* modPage = UMG::ResolveWeak(state.modPageRoot);
-        if (switcher && modPage)
+        // Guard 1: Keep visual active state strictly synced with the WidgetSwitcher's active page.
+        if (state.isModTabActive)
         {
-            UObject* activeWidget = UMG::GetActiveWidget(switcher);
-            if (activeWidget && activeWidget != modPage)
+            UObject* switcher = UMG::GetObjectProp(configView, L"CT_Contents");
+            UObject* modPage = UMG::ResolveWeak(state.modPageRoot);
+            if (switcher && modPage)
             {
-                SetModTabActive(state, false);
-                return;
+                UObject* activeWidget = UMG::GetActiveWidget(switcher);
+                if (activeWidget && activeWidget != modPage)
+                {
+                    RC::Output::send<RC::LogLevel::Verbose>(STR("[ModManagerCore] Switcher moved away from MOD page; deactivating MOD tab\n"));
+                    SetModTabActive(state, false);
+                }
             }
         }
 
-        // Guard 2: After Alt+Tab / focus recovery, Slate may report a built-in tab as hovered
-        // without re-firing the OnHovered edge event. Detect it and switch smoothly back.
-        for (const auto fieldName : ORIGINAL_TAB_FIELDS)
+        // Guard 2: Edge-triggered hover detection across all 7 tabs (immune to stuck IsHovered after Alt+Tab).
+        bool nowModHovered = false;
+        if (UObject* hitBtn = UMG::ResolveWeak(state.modHitBtn))
         {
-            UObject* origBtn = UMG::GetObjectProp(configView, fieldName);
-            if (!origBtn)
+            nowModHovered = UMG::IsHovered(hitBtn);
+        }
+        const bool modHoverEntered = nowModHovered && !state.wasModBtnHovered;
+        state.wasModBtnHovered = nowModHovered;
+
+        UObject* newlyHoveredOrigBtn = nullptr;
+        for (size_t i = 0; i < ORIGINAL_TAB_FIELDS.size(); ++i)
+        {
+            UObject* origBtn = UMG::GetObjectProp(configView, ORIGINAL_TAB_FIELDS[i]);
+            UObject* innerBtn = origBtn ? UMG::GetObjectProp(origBtn, L"BTN_Normal") : nullptr;
+            const bool nowHovered = innerBtn ? UMG::IsHovered(innerBtn) : false;
+            if (nowHovered && !state.wasOrigTabHovered[i])
             {
-                continue;
+                newlyHoveredOrigBtn = origBtn;
             }
-            UObject* innerBtn = UMG::GetObjectProp(origBtn, L"BTN_Normal");
-            if (innerBtn && UMG::IsHovered(innerBtn))
-            {
-                RestoreOriginalTab(state, configView, origBtn);
-                return;
-            }
+            state.wasOrigTabHovered[i] = nowHovered;
+        }
+
+        if ((modHoverEntered || (nowModHovered && !newlyHoveredOrigBtn)) && !state.isModTabActive)
+        {
+            ActivateModTab(state, configView, modHoverEntered ? L"HoverEdge" : L"HoverSteady");
+            return;
+        }
+
+        if (newlyHoveredOrigBtn && state.isModTabActive)
+        {
+            RestoreOriginalTab(state, configView, newlyHoveredOrigBtn, L"HoverEdge");
+            return;
         }
     }
 
@@ -451,10 +473,10 @@ namespace ModManagerCore
             if (UObject* iconTex = LoadModTabIcon(worldContext))
             {
                 UMG::SetImageBrushFromTexture(iconImg, iconTex, false);
-                // Adjust square icon size nicely (built-in icons default to 34x20)
+                // Keep exact built-in 34px width (centered at x=29) with 28px height matching our 68x56 icon canvas.
                 if (UObject* slot = UMG::GetObjectProp(iconImg, L"Slot"))
                 {
-                    UMG::SetCanvasSlotSize(slot, 24.0f, 24.0f);
+                    UMG::SetCanvasSlotSize(slot, 34.0f, 28.0f);
                 }
             }
         }
@@ -469,9 +491,15 @@ namespace ModManagerCore
         }
     }
 
-    auto SettingsMenuInjector::ActivateModTab(InjectedViewState& state, UObject* configView) -> void
+    auto SettingsMenuInjector::ActivateModTab(InjectedViewState& state, UObject* configView, const wchar_t* reason) -> void
     {
-        if (!UMG::IsValid(configView) || state.isModTabActive)
+        if (!UMG::IsValid(configView))
+        {
+            return;
+        }
+        UObject* switcher = UMG::GetObjectProp(configView, L"CT_Contents");
+        UObject* modPage = UMG::ResolveWeak(state.modPageRoot);
+        if (state.isModTabActive && switcher && modPage && UMG::GetActiveWidget(switcher) == modPage)
         {
             return;
         }
@@ -486,12 +514,9 @@ namespace ModManagerCore
 
         SetModTabActive(state, true);
 
-        if (UObject* switcher = UMG::GetObjectProp(configView, L"CT_Contents"))
+        if (switcher && modPage)
         {
-            if (UObject* modPage = UMG::ResolveWeak(state.modPageRoot))
-            {
-                UMG::SetActiveWidget(switcher, modPage);
-            }
+            UMG::SetActiveWidget(switcher, modPage);
         }
         if (UObject* scrollBox = UMG::GetObjectProp(configView, L"SB_Global"))
         {
@@ -505,9 +530,11 @@ namespace ModManagerCore
         {
             UMG::SetVisibility(revertBtn, UMG::VIS_COLLAPSED);
         }
+
+        RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Activated MOD tab ({})\n"), reason ? reason : L"unknown");
     }
 
-    auto SettingsMenuInjector::RestoreOriginalTab(InjectedViewState& state, UObject* configView, UObject* origBtn) -> void
+    auto SettingsMenuInjector::RestoreOriginalTab(InjectedViewState& state, UObject* configView, UObject* origBtn, const wchar_t* reason) -> void
     {
         if (!UMG::IsValid(configView) || !state.isModTabActive)
         {
@@ -525,6 +552,8 @@ namespace ModManagerCore
             }
         }
         UMG::CallSyncTabIndex(configView, tabIndex);
+
+        RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Restored built-in tab {} ({})\n"), tabIndex, reason ? reason : L"unknown");
     }
 
     auto SettingsMenuInjector::BindButtonProxy(UObject* uButton,
@@ -650,6 +679,7 @@ namespace ModManagerCore
 
         if (UObject* hitBtn = UMG::ConstructNativeWidget(L"/Script/UMG.Button", configView))
         {
+            state.modHitBtn = UMG::MakeWeak(hitBtn);
             UMG::MakeButtonTransparent(hitBtn);
             if (UObject* hitSlot = UMG::AddChildToOverlay(tabOverlay, hitBtn))
             {
@@ -668,7 +698,7 @@ namespace ModManagerCore
                         {
                             if (auto viewIt = m_views.find(view); viewIt != m_views.end())
                             {
-                                ActivateModTab(viewIt->second, view);
+                                ActivateModTab(viewIt->second, view, L"OnHovered");
                             }
                         }
                     },
@@ -683,7 +713,7 @@ namespace ModManagerCore
                         {
                             if (auto viewIt = m_views.find(view); viewIt != m_views.end())
                             {
-                                ActivateModTab(viewIt->second, view);
+                                ActivateModTab(viewIt->second, view, L"OnClicked");
                             }
                         }
                     },
@@ -712,7 +742,7 @@ namespace ModManagerCore
                 continue;
             }
             const FWeakObjectPtr weakOrig = UMG::MakeWeak(origBtn);
-            auto switchBack = [this, weakView, weakOrig]() {
+            auto switchBackHover = [this, weakView, weakOrig]() {
                 UObject* view = UMG::ResolveWeak(weakView);
                 UObject* orig = UMG::ResolveWeak(weakOrig);
                 if (!view || !orig)
@@ -721,11 +751,23 @@ namespace ModManagerCore
                 }
                 if (auto viewIt = m_views.find(view); viewIt != m_views.end())
                 {
-                    RestoreOriginalTab(viewIt->second, view, orig);
+                    RestoreOriginalTab(viewIt->second, view, orig, L"OrigOnHovered");
                 }
             };
-            BindButtonProxy(innerBtn, L"OnHovered", configView, state.tabProxyObjects, switchBack, false);
-            BindButtonProxy(innerBtn, L"OnClicked", configView, state.tabProxyObjects, switchBack, false);
+            auto switchBackClick = [this, weakView, weakOrig]() {
+                UObject* view = UMG::ResolveWeak(weakView);
+                UObject* orig = UMG::ResolveWeak(weakOrig);
+                if (!view || !orig)
+                {
+                    return;
+                }
+                if (auto viewIt = m_views.find(view); viewIt != m_views.end())
+                {
+                    RestoreOriginalTab(viewIt->second, view, orig, L"OrigOnClicked");
+                }
+            };
+            BindButtonProxy(innerBtn, L"OnHovered", configView, state.tabProxyObjects, switchBackHover, false);
+            BindButtonProxy(innerBtn, L"OnClicked", configView, state.tabProxyObjects, switchBackClick, false);
         }
 
         // 3. Create right-hand page container and add to WidgetSwitcher
