@@ -7,6 +7,7 @@
 #include <Unreal/Property/FTextProperty.hpp>
 #include <Unreal/UAssetRegistry.hpp>
 #include <Unreal/UAssetRegistryHelpers.hpp>
+#include <Unreal/UnrealInitializer.hpp>
 #include <Unreal/UnrealVersion.hpp>
 #include <Unreal/World.hpp>
 #pragma warning(default : 4005)
@@ -291,7 +292,7 @@ namespace ModManagerCore::UMG
         }
         ParamBuffer params{fn};
         params.SetArg<UObject*>(0, worldContext);
-        params.SetArg<FString>(1, FString(absoluteFilePath.data()));
+        params.SetArg<FString>(1, FString(std::wstring(absoluteFilePath)));
         lib->ProcessEvent(fn, params.Raw());
         UObject* tex = params.GetReturn<UObject*>(nullptr);
         return IsValid(tex) ? tex : nullptr;
@@ -424,7 +425,8 @@ namespace ModManagerCore::UMG
         }
         if (auto* ptr = obj->GetValuePtrByPropertyNameInChain<FText>(propName.data()))
         {
-            *ptr = FText(std::wstring(text));
+            const std::wstring ownedText(text);
+            *ptr = FText(ownedText.c_str());
             return true;
         }
         return false;
@@ -738,7 +740,8 @@ namespace ModManagerCore::UMG
             return false;
         }
         ParamBuffer params{fn};
-        params.SetArg<FText>(0, FText(std::wstring(text)));
+        const std::wstring ownedText(text);
+        params.SetArg<FText>(0, FText(ownedText.c_str()));
         textBlock->ProcessEvent(fn, params.Raw());
         return true;
     }
@@ -810,7 +813,7 @@ namespace ModManagerCore::UMG
             return false;
         }
         ParamBuffer params{fn};
-        params.SetArg<FString>(0, FString(option.data()));
+        params.SetArg<FString>(0, FString(std::wstring(option)));
         combo->ProcessEvent(fn, params.Raw());
         return true;
     }
@@ -873,7 +876,8 @@ namespace ModManagerCore::UMG
             return false;
         }
         ParamBuffer params{fn};
-        params.SetArg<FText>(0, FText(std::wstring(title)));
+        const std::wstring ownedTitle(title);
+        params.SetArg<FText>(0, FText(ownedTitle.c_str()));
         widget->ProcessEvent(fn, params.Raw());
         return true;
     }
@@ -886,7 +890,8 @@ namespace ModManagerCore::UMG
             return false;
         }
         ParamBuffer params{fn};
-        params.SetArg<FText>(0, FText(std::wstring(title)));
+        const std::wstring ownedTitle(title);
+        params.SetArg<FText>(0, FText(ownedTitle.c_str()));
         widget->ProcessEvent(fn, params.Raw());
         return true;
     }
@@ -899,7 +904,8 @@ namespace ModManagerCore::UMG
             return false;
         }
         ParamBuffer params{fn};
-        params.SetArg<FText>(0, FText(std::wstring(title)));
+        const std::wstring ownedTitle(title);
+        params.SetArg<FText>(0, FText(ownedTitle.c_str()));
         widget->ProcessEvent(fn, params.Raw());
         return true;
     }
