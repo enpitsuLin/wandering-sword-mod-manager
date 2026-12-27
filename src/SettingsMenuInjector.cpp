@@ -97,6 +97,16 @@ namespace ModManagerCore
             return nullptr;
         }
 
+        auto EstimateButtonWidth(std::wstring_view label) -> float
+        {
+            float textWidth = 0.0f;
+            for (const wchar_t ch : label)
+            {
+                textWidth += (ch < 0x0080) ? 13.0f : 23.0f;
+            }
+            return std::clamp(textWidth + 56.0f, 164.0f, 360.0f);
+        }
+
         auto IsConfigView2Object(UObject* obj) -> bool
         {
             if (!UMG::IsValid(obj))
@@ -982,9 +992,18 @@ namespace ModManagerCore
                             UMG::SetSlotHorizontalAlignment(slot, UMG::ALIGN_LEFT);
                             UMG::SetSlotPadding(slot, 0.0f, 0.0f, 0.0f, 2.0f);
                         }
+                        if (UObject* iconImg = UMG::GetObjectProp(row, L"IMG_Icon"))
+                        {
+                            // Hide the built-in volume icon arrow and align title with ComboBox rows.
+                            UMG::SetVisibility(iconImg, UMG::VIS_COLLAPSED);
+                        }
                         if (UObject* titleTxt = UMG::GetObjectProp(row, L"TXT_Title"))
                         {
                             UMG::SetTextBlockText(titleTxt, Utf8::ToWide(def.label));
+                            if (UObject* titleSlot = UMG::GetObjectProp(titleTxt, L"Slot"))
+                            {
+                                UMG::SetCanvasSlotPosition(titleSlot, 20.0f, 0.0f);
+                            }
                         }
 
                         UObject* slider = UMG::GetObjectProp(row, L"VolumeSlider");
@@ -997,6 +1016,20 @@ namespace ModManagerCore
                         const double span = std::max(1e-6, hi - lo);
                         const double curVal = std::clamp(SettingToDouble(itemState.value, lo), lo, hi);
                         const float norm = static_cast<float>((curVal - lo) / span);
+
+                        // Give extra right-side room when values have 3+ digits (e.g. 500, 2000, 1.50).
+                        const bool wideValue = !def.integerOnly || std::abs(hi) >= 100.0 || std::abs(lo) >= 100.0;
+                        if (wideValue)
+                        {
+                            if (UObject* plusSlot = btnPlus ? UMG::GetObjectProp(btnPlus, L"Slot") : nullptr)
+                            {
+                                UMG::SetCanvasSlotPosition(plusSlot, -80.0f, 0.0f);
+                            }
+                            if (UObject* sliderSlot = slider ? UMG::GetObjectProp(slider, L"Slot") : nullptr)
+                            {
+                                UMG::SetCanvasSlotRightOffset(sliderSlot, 105.0f);
+                            }
+                        }
 
                         if (slider)
                         {
@@ -1069,7 +1102,7 @@ namespace ModManagerCore
                                 if (UObject* barSlot = UMG::AddChildToVerticalBox(secVBox, activeButtonBar))
                                 {
                                     UMG::SetSlotHorizontalAlignment(barSlot, UMG::ALIGN_LEFT);
-                                    UMG::SetSlotPadding(barSlot, 16.0f, 10.0f, 0.0f, 8.0f);
+                                    UMG::SetSlotPadding(barSlot, 16.0f, 6.0f, 0.0f, 6.0f);
                                 }
                             }
                         }
@@ -1090,8 +1123,19 @@ namespace ModManagerCore
                             UMG::SetVisibility(gpActive, UMG::VIS_COLLAPSED);
                         }
 
+                        const std::wstring wideLabel = Utf8::ToWide(def.label);
+                        const float btnWidth = EstimateButtonWidth(wideLabel);
+
                         UMG::CallSetEnableButton(btn, itemState.enabled);
-                        UMG::CallUpdateTitle(btn, Utf8::ToWide(def.label));
+                        UMG::CallUpdateTitle(btn, wideLabel);
+
+                        if (UObject* imgA1 = UMG::GetObjectProp(btn, L"IMG_A_1"))
+                        {
+                            if (UObject* imgSlot = UMG::GetObjectProp(imgA1, L"Slot"))
+                            {
+                                UMG::SetCanvasSlotSize(imgSlot, btnWidth, 44.0f);
+                            }
+                        }
 
                         std::string modIdCopy = mod.id;
                         std::string keyCopy = def.key;
@@ -1109,7 +1153,15 @@ namespace ModManagerCore
                             UMG::SetIsEnabled(innerBtn, itemState.enabled);
                         }
 
-                        if (UObject* btnSlot = UMG::AddChildToHorizontalBox(activeButtonBar, btn))
+                        UObject* btnContainer = btn;
+                        if (UObject* sizeBox = UMG::ConstructNativeWidget(L"/Script/UMG.SizeBox", configView))
+                        {
+                            UMG::SetSizeBoxOverrides(sizeBox, btnWidth, 44.0f);
+                            UMG::AddChild(sizeBox, btn);
+                            btnContainer = sizeBox;
+                        }
+
+                        if (UObject* btnSlot = UMG::AddChildToHorizontalBox(activeButtonBar, btnContainer))
                         {
                             UMG::SetSlotPadding(btnSlot, 0.0f, 0.0f, 16.0f, 0.0f);
                         }

@@ -69,6 +69,9 @@ namespace ModManagerCore::UMG
     auto SetSlotHorizontalAlignment(RC::Unreal::UObject* slot, uint8_t align) -> bool;
     auto SetSlotVerticalAlignment(RC::Unreal::UObject* slot, uint8_t align) -> bool;
     auto SetCanvasSlotSize(RC::Unreal::UObject* canvasSlot, float width, float height) -> bool;
+    auto SetCanvasSlotPosition(RC::Unreal::UObject* canvasSlot, float x, float y) -> bool;
+    auto SetCanvasSlotRightOffset(RC::Unreal::UObject* canvasSlot, float rightOffset) -> bool;
+    auto SetSizeBoxOverrides(RC::Unreal::UObject* sizeBox, float width, float height) -> bool;
 
     auto SetActiveWidget(RC::Unreal::UObject* switcher, RC::Unreal::UObject* widget) -> bool;
     auto GetActiveWidget(RC::Unreal::UObject* switcher) -> RC::Unreal::UObject*;

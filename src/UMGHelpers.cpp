@@ -693,6 +693,100 @@ namespace ModManagerCore::UMG
         return true;
     }
 
+    auto SetCanvasSlotPosition(UObject* canvasSlot, float x, float y) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(canvasSlot, L"SetPosition");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        auto* argProp = CastField<FStructProperty>(params.GetInputParam(0));
+        if (!argProp)
+        {
+            return false;
+        }
+        UStruct* vecStruct = argProp->GetStruct();
+        void* vecPtr = argProp->ContainerPtrToValuePtr<void>(params.Raw());
+        SetStructFloatField(vecStruct, vecPtr, L"X", x);
+        SetStructFloatField(vecStruct, vecPtr, L"Y", y);
+        canvasSlot->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto SetCanvasSlotRightOffset(UObject* canvasSlot, float rightOffset) -> bool
+    {
+        UFunction* getFn = FindFunctionOnObject(canvasSlot, L"GetOffsets");
+        UFunction* setFn = FindFunctionOnObject(canvasSlot, L"SetOffsets");
+        if (!getFn || !setFn)
+        {
+            return false;
+        }
+        ParamBuffer getParams{getFn};
+        canvasSlot->ProcessEvent(getFn, getParams.Raw());
+        auto* retProp = CastField<FStructProperty>(getParams.GetReturnParam());
+        if (!retProp)
+        {
+            return false;
+        }
+        UStruct* marginStruct = retProp->GetStruct();
+        void* srcMargin = retProp->ContainerPtrToValuePtr<void>(getParams.Raw());
+
+        auto readField = [&](std::wstring_view name, float fallback) -> float {
+            FProperty* p = marginStruct->GetPropertyByNameInChain(name.data());
+            if (!p)
+            {
+                return fallback;
+            }
+            auto* ptr = p->ContainerPtrToValuePtr<float>(srcMargin);
+            return ptr ? *ptr : fallback;
+        };
+
+        const float left = readField(L"Left", 0.0f);
+        const float top = readField(L"Top", 0.0f);
+        const float bottom = readField(L"Bottom", 0.0f);
+
+        ParamBuffer setParams{setFn};
+        auto* argProp = CastField<FStructProperty>(setParams.GetInputParam(0));
+        if (!argProp)
+        {
+            return false;
+        }
+        UStruct* dstStruct = argProp->GetStruct();
+        void* dstMargin = argProp->ContainerPtrToValuePtr<void>(setParams.Raw());
+        SetStructFloatField(dstStruct, dstMargin, L"Left", left);
+        SetStructFloatField(dstStruct, dstMargin, L"Top", top);
+        SetStructFloatField(dstStruct, dstMargin, L"Right", rightOffset);
+        SetStructFloatField(dstStruct, dstMargin, L"Bottom", bottom);
+        canvasSlot->ProcessEvent(setFn, setParams.Raw());
+        return true;
+    }
+
+    auto SetSizeBoxOverrides(UObject* sizeBox, float width, float height) -> bool
+    {
+        if (!IsValid(sizeBox))
+        {
+            return false;
+        }
+        bool okW = false;
+        bool okH = false;
+        if (UFunction* fnW = FindFunctionOnObject(sizeBox, L"SetWidthOverride"))
+        {
+            ParamBuffer params{fnW};
+            params.SetArg<float>(0, width);
+            sizeBox->ProcessEvent(fnW, params.Raw());
+            okW = true;
+        }
+        if (UFunction* fnH = FindFunctionOnObject(sizeBox, L"SetHeightOverride"))
+        {
+            ParamBuffer params{fnH};
+            params.SetArg<float>(0, height);
+            sizeBox->ProcessEvent(fnH, params.Raw());
+            okH = true;
+        }
+        return okW || okH;
+    }
+
     auto SetActiveWidget(UObject* switcher, UObject* widget) -> bool
     {
         if (!IsValid(widget))
