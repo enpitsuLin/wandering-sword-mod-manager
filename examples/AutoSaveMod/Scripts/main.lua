@@ -56,7 +56,7 @@ local function canSaveNow(gameInstance)
     return true, "ok"
 end
 
-local function tryAutoSave(showFeedback)
+local function tryAutoSave()
     if not isValid(state.managerFuncLib) then
         return false
     end
@@ -65,9 +65,6 @@ local function tryAutoSave(showFeedback)
     local ok, reason = canSaveNow(gameInstance)
     if not ok then
         log("auto save skipped: " .. tostring(reason))
-        if showFeedback and ModCore then
-            ModCore.UI.Toast("当前场景无法自动存档")
-        end
         return false
     end
 
@@ -75,8 +72,8 @@ local function tryAutoSave(showFeedback)
     if isValid(saveManager) then
         saveManager:AutoSave()
         log("auto save succeeded")
-        if showFeedback and ModCore then
-            ModCore.UI.Toast("自动存档成功")
+        if ModCore then
+            ModCore.UI.Toast("过图自动存档成功")
         end
         return true
     end
@@ -154,14 +151,6 @@ local function registerMenu()
                         default = config.enabled,
                         onChange = function(val)
                             config.enabled = val == true
-                        end,
-                    },
-                    {
-                        type = "button",
-                        key = "save_now",
-                        label = "立即自动存档",
-                        onClick = function()
-                            tryAutoSave(true)
                         end,
                     },
                 },

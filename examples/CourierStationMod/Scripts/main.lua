@@ -179,14 +179,6 @@ local function registerMenu()
                             applyCourierPrices()
                         end,
                     },
-                    {
-                        type = "button",
-                        key = "open_now",
-                        label = "打开驿站面板",
-                        onClick = function()
-                            openCourierUI()
-                        end,
-                    },
                 },
             },
         },

@@ -58,9 +58,9 @@ ModCore.Menu.Register({
 完整 API 演示见 [`examples/DemoMod/Scripts/main.lua`](examples/DemoMod/Scripts/main.lua)，仓库 `examples/` 目录还包含以下真实接入的实用模组：
 
 1. [`examples/AutoFishingMod`](examples/AutoFishingMod/Scripts/main.lua)：自动钓鱼（总开关、自动甩竿、带 `ms` 后缀延迟滑块）
-2. [`examples/TownAutoHealMod`](examples/TownAutoHealMod/Scripts/main.lua)：进城自动回满（开关、触发条件、手动回满 + `Toast` 提示）
+2. [`examples/TownAutoHealMod`](examples/TownAutoHealMod/Scripts/main.lua)：进城自动回满（开关、触发条件、进城触发时 `Toast` 提示）
 3. [`examples/CourierStationMod`](examples/CourierStationMod/Scripts/main.lua)：驿站快捷与免费（开关、原版样式 `keybind` 自定义键位、免费传送与原价恢复）
-4. [`examples/AutoSaveMod`](examples/AutoSaveMod/Scripts/main.lua)：过图自动存档（开关、立即存档 + `Toast` 提示）
+4. [`examples/AutoSaveMod`](examples/AutoSaveMod/Scripts/main.lua)：过图自动存档（开关、过图存档成功时 `Toast` 提示）
 5. [`examples/CompareFullLootMod`](examples/CompareFullLootMod/Scripts/main.lua)：切磋全掉落（全掉落开关、使用 `ModCore.UI.ItemAcquired` 补齐左侧提示）
 6. [`examples/SleepSoundMod`](examples/SleepSoundMod/Scripts/main.lua)：睡眠音效（开关、带 `%` 后缀音量滑块）
 7. [`examples/DebugTraceMod`](examples/DebugTraceMod/Scripts/main.lua)：调试函数追踪（默认折叠 `collapsed = true`、按需延迟挂钩）

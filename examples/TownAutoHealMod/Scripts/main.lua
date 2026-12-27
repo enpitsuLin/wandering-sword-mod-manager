@@ -190,6 +190,9 @@ local function restoreParty()
     end
 
     log(string.format("restored health/mana/stamina for %d member(s)", healed))
+    if ModCore then
+        ModCore.UI.Toast("进城已自动恢复全队状态")
+    end
     return true
 end
 
@@ -265,18 +268,6 @@ local function registerMenu()
                         default = config.triggerMode,
                         onChange = function(val)
                             config.triggerMode = tostring(val)
-                        end,
-                    },
-                    {
-                        type = "button",
-                        key = "heal_now",
-                        label = "立即回满全队状态",
-                        onClick = function()
-                            if restoreParty() then
-                                ModCore.UI.Toast("已恢复全队气血、真气与精力")
-                            else
-                                ModCore.UI.Toast("当前无法恢复队伍状态")
-                            end
                         end,
                     },
                 },
