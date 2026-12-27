@@ -156,7 +156,7 @@ local function restoreParty()
     end
 
     log(string.format("restored health/mana/stamina for %d member(s)", healed))
-    ModCore.UI.Toast("进城已自动恢复全队状态")
+    ModCore.UI.Toast("进城已自动恢复全队状态", "green")
     return true
 end
 

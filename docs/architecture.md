@@ -46,7 +46,8 @@
 | 通用按钮 / 重置按钮 | `/Game/JH/JHNeoUI/Modules/Shared/Common/Btns/BPCMP_JHBtn_T1.BPCMP_JHBtn_T1_C` |
 | 双列只读信息行 | `/Game/JH/JHNeoUI/Modules/Shared/Common/Text/BPVE_JHCommon2TXT.BPVE_JHCommon2TXT_C` |
 | 居中弹窗（Alert/Confirm） | `/Game/JH/JHNeoUI/Modules/Alert/Simple/BPCMP_JHAlert_Simple.BPCMP_JHAlert_Simple_C` |
-| 浮动提示 / 物品飘字 VM | 运行时实例 `JHNeoUICommonPopupMsgVM` |
+| 浮动提示 / 物品飘字 VM | 运行时实例 `JHNeoUICommonPopupMsgVM` + `BPVE_MicroPopupMsg_C` |
+| 居中渐变横幅提醒 VM | 运行时实例 `GlobalMessageModuleVM` + `VE_GlobalMessage_C` |
 
 ## 4. C++ 模组接入方式
 

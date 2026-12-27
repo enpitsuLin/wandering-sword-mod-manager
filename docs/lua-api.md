@@ -158,20 +158,36 @@ registerMenu()
 
 所有方法均线程安全，由框架自动调度至 `GameThread` 执行。
 
-1. **`ModCore.UI.Toast(text, colorIndex?)`**
+1. **`ModCore.UI.Toast(text, colorOrIndex?)`**
    - 复用游戏原版 `JHNeoUICommonPopupMsgVM:Show_ItemAcquiredCommon` 播放屏幕浮动轻提示。
-   - 适合在游戏正常游玩期间反馈事件（如过图自动存档成功、进城自动回满完成、快捷键触发结果）。
-2. **`ModCore.UI.ItemAcquired(itemDefId, count?)`**
+   - `colorOrIndex` 支持预设语义色名、任意 `"#RRGGBB"` / `"#RRGGBBAA"` Hex 颜色，或原版整数调色板索引。
+2. **`ModCore.UI.Banner(text, color?)`**
+   - 复用游戏原版 `GlobalMessageModuleVM:ShowMessage`（`VE_GlobalMessage`）播放屏幕居中渐变横幅轻提醒（同原版“某某离开了队伍”样式）。
+   - `color` 支持预设语义色名或任意 `"#RRGGBB"` Hex 颜色（缺省为原版白色，自动避免污染后续原版横幅颜色）。
+3. **`ModCore.UI.ItemAcquired(itemDefId, count?)`**
    - 复用原版 `Show_ItemAcquiredByItem`，弹出左侧带物品图标与名称的获得提示。
-3. **`ModCore.UI.Alert(title, message, onClose?)`**
+4. **`ModCore.UI.Alert(title, message, onClose?)`**
    - 弹出原版居中单按钮消息窗体（`BPCMP_JHAlert_Simple`），按 `ESC` 或点确定关闭。
-4. **`ModCore.UI.Confirm(options)`**
+5. **`ModCore.UI.Confirm(options)`**
    - 弹出原版居中双按钮确认框，支持字段：
      - `title`（默认 `"确认"`）
      - `message`（正文内容）
      - `confirmText`（默认 `"确定"`）
      - `cancelText`（默认 `"取消"`）
      - `onConfirm()` / `onCancel()`（按 `ESC` 触发 `onCancel`）
+
+### 3.1 内置语义色名
+
+| 色名 | 含义 | 色值 |
+|---|---|---|
+| `white` / `default` | 默认暖白 | `#F2EEE2` |
+| `gold` / `yellow` | 金色高亮 | `#FFD866` |
+| `green` / `success` | 成功 / 恢复 | `#6BE675` |
+| `red` / `error` / `danger` | 错误 / 警告 | `#FF5C5C` |
+| `orange` / `warning` | 橙色提示 | `#FFA94D` |
+| `cyan` / `info` | 青蓝信息 | `#66E0FF` |
+| `blue` | 湛蓝 | `#6BA8FF` |
+| `purple` / `epic` | 紫品高亮 | `#D18BFF` |
 
 ---
 

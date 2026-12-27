@@ -9,9 +9,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <optional>
 
 namespace ModManagerCore
 {
@@ -105,6 +107,78 @@ namespace ModManagerCore
                 }
             }
             return nullptr;
+        }
+
+        struct LinearRgba
+        {
+            float r{1.0f};
+            float g{1.0f};
+            float b{1.0f};
+            float a{1.0f};
+        };
+
+        auto SrgbByteToLinear(uint8_t channel) -> float
+        {
+            const float s = static_cast<float>(channel) / 255.0f;
+            return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.2f);
+        }
+
+        auto ParseHexByte(std::string_view hex, size_t offset, uint8_t& out) -> bool
+        {
+            auto nibble = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+                if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+                return -1;
+            };
+            const int hi = nibble(hex[offset]);
+            const int lo = nibble(hex[offset + 1]);
+            if (hi < 0 || lo < 0)
+            {
+                return false;
+            }
+            out = static_cast<uint8_t>((hi << 4) | lo);
+            return true;
+        }
+
+        auto ParseColorString(std::string_view raw) -> std::optional<LinearRgba>
+        {
+            if (raw.empty())
+            {
+                return std::nullopt;
+            }
+
+            std::string lower(raw);
+            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+            auto fromHex = [](uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) -> LinearRgba {
+                return {SrgbByteToLinear(r), SrgbByteToLinear(g), SrgbByteToLinear(b), static_cast<float>(a) / 255.0f};
+            };
+
+            if (lower == "white" || lower == "default") return fromHex(0xF2, 0xEE, 0xE2);
+            if (lower == "gold" || lower == "yellow")   return fromHex(0xFF, 0xD8, 0x66);
+            if (lower == "green" || lower == "success") return fromHex(0x6B, 0xE6, 0x75);
+            if (lower == "red" || lower == "error" || lower == "danger") return fromHex(0xFF, 0x5C, 0x5C);
+            if (lower == "orange" || lower == "warning") return fromHex(0xFF, 0xA9, 0x4D);
+            if (lower == "cyan" || lower == "info")     return fromHex(0x66, 0xE0, 0xFF);
+            if (lower == "blue")                        return fromHex(0x6B, 0xA8, 0xFF);
+            if (lower == "purple" || lower == "epic")   return fromHex(0xD1, 0x8B, 0xFF);
+
+            std::string_view hex = lower;
+            if (!hex.empty() && hex.front() == '#')
+            {
+                hex.remove_prefix(1);
+            }
+            if (hex.size() == 6 || hex.size() == 8)
+            {
+                uint8_t r = 255, g = 255, b = 255, a = 255;
+                if (ParseHexByte(hex, 0, r) && ParseHexByte(hex, 2, g) && ParseHexByte(hex, 4, b) &&
+                    (hex.size() == 6 || ParseHexByte(hex, 6, a)))
+                {
+                    return fromHex(r, g, b, a);
+                }
+            }
+            return std::nullopt;
         }
 
         auto EstimateButtonWidth(std::wstring_view label) -> float
@@ -256,7 +330,7 @@ namespace ModManagerCore
 
         const FName fnName = function->GetNamePrivate();
 
-        // Built-in BPVE_MicroPopupMsg leaves TXT_Num as default "Text Block" when MsgNum == 0.
+        // Handle BPVE_MicroPopupMsg (Toast) and VE_GlobalMessage (Banner) EVT_StartShow
         if (fnName == startShowName && params)
         {
             if (UClass* cls = context->GetClassPrivate(); UMG::IsValid(cls))
@@ -265,6 +339,7 @@ namespace ModManagerCore
                 if (clsName == STR("BPVE_MicroPopupMsg_C") || clsName == STR("JHNeoUIMicroPopupMsgVE"))
                 {
                     int32_t msgNum = 1;
+                    std::wstring msgContent{};
                     for (FProperty* prop : TFieldRange<FProperty>(function, EFieldIterationFlags::IncludeDeprecated))
                     {
                         if (!prop->HasAnyPropertyFlags(CPF_Parm) || prop->HasAnyPropertyFlags(CPF_ReturnParm))
@@ -284,6 +359,13 @@ namespace ModManagerCore
                                         msgNum = *ptr;
                                     }
                                 }
+                                if (FProperty* contentProp = itemStruct->GetPropertyByNameInChain(L"MsgContent"))
+                                {
+                                    if (auto* ptr = contentProp->ContainerPtrToValuePtr<FText>(itemPtr))
+                                    {
+                                        msgContent = ptr->ToString();
+                                    }
+                                }
                             }
                         }
                         break;
@@ -298,6 +380,62 @@ namespace ModManagerCore
                         else
                         {
                             UMG::SetVisibility(txtNum, UMG::VIS_HIT_TEST_INVISIBLE);
+                        }
+                    }
+                    if (!m_pendingToastColors.empty() && !msgContent.empty())
+                    {
+                        for (auto it = m_pendingToastColors.begin(); it != m_pendingToastColors.end(); ++it)
+                        {
+                            if (it->text == msgContent)
+                            {
+                                if (UObject* txtMain = UMG::GetObjectProp(context, L"TXT_Main"))
+                                {
+                                    UMG::SetTextBlockColor(txtMain, it->r, it->g, it->b, it->a);
+                                }
+                                m_pendingToastColors.erase(it);
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                if (clsName == STR("VE_GlobalMessage_C") || clsName == STR("GlobalMessageModuleVE"))
+                {
+                    std::wstring msgText{};
+                    for (FProperty* prop : TFieldRange<FProperty>(function, EFieldIterationFlags::IncludeDeprecated))
+                    {
+                        if (!prop->HasAnyPropertyFlags(CPF_Parm) || prop->HasAnyPropertyFlags(CPF_ReturnParm))
+                        {
+                            continue;
+                        }
+                        if (auto* ptr = prop->ContainerPtrToValuePtr<FText>(params))
+                        {
+                            msgText = ptr->ToString();
+                        }
+                        break;
+                    }
+
+                    if (UObject* txtBlock = UMG::GetObjectProp(context, L"TextBlock_173"))
+                    {
+                        bool appliedCustom = false;
+                        if (!m_pendingBannerColors.empty() && !msgText.empty())
+                        {
+                            for (auto it = m_pendingBannerColors.begin(); it != m_pendingBannerColors.end(); ++it)
+                            {
+                                if (it->text == msgText)
+                                {
+                                    UMG::SetTextBlockColor(txtBlock, it->r, it->g, it->b, it->a);
+                                    m_pendingBannerColors.erase(it);
+                                    appliedCustom = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!appliedCustom)
+                        {
+                            // Reset pooled VE_GlobalMessage back to default white for native game banners
+                            UMG::SetTextBlockColor(txtBlock, 1.0f, 1.0f, 1.0f, 1.0f);
                         }
                     }
                     return;
@@ -929,7 +1067,7 @@ namespace ModManagerCore
                                     opts.showCancel = true;
                                     opts.onConfirm = []() {
                                         ConfigStore::Instance().ResetAll(true);
-                                        ShowToast("已恢复全部 MOD 默认配置", 0);
+                                        ShowToast("已恢复全部 MOD 默认配置", "green");
                                     };
                                     ShowConfirm(std::move(opts));
                                 },
@@ -1894,7 +2032,29 @@ namespace ModManagerCore
         {
             if (cmd.type == UiCommandType::Toast)
             {
-                UMG::ShowNativeToast(Utf8::ToWide(cmd.text), cmd.intArg1);
+                const std::wstring wideText = Utf8::ToWide(cmd.text);
+                if (auto rgba = ParseColorString(cmd.color); rgba.has_value())
+                {
+                    if (m_pendingToastColors.size() >= 32)
+                    {
+                        m_pendingToastColors.pop_front();
+                    }
+                    m_pendingToastColors.push_back({wideText, rgba->r, rgba->g, rgba->b, rgba->a});
+                }
+                UMG::ShowNativeToast(wideText, cmd.intArg1);
+            }
+            else if (cmd.type == UiCommandType::Banner)
+            {
+                const std::wstring wideText = Utf8::ToWide(cmd.text);
+                if (auto rgba = ParseColorString(cmd.color); rgba.has_value())
+                {
+                    if (m_pendingBannerColors.size() >= 32)
+                    {
+                        m_pendingBannerColors.pop_front();
+                    }
+                    m_pendingBannerColors.push_back({wideText, rgba->r, rgba->g, rgba->b, rgba->a});
+                }
+                UMG::ShowNativeBanner(wideText);
             }
             else if (cmd.type == UiCommandType::ItemAcquired)
             {

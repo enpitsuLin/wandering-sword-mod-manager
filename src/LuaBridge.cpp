@@ -70,6 +70,7 @@ namespace ModManagerCore
     local nativeReset = __ModCore_NativeReset
     local nativeResetAll = __ModCore_NativeResetAll
     local nativeUiToast = __ModCore_NativeUiToast
+    local nativeUiBanner = __ModCore_NativeUiBanner
     local nativeUiItemAcquired = __ModCore_NativeUiItemAcquired
     local nativeUiDialog = __ModCore_NativeUiDialog
     local nativeGameSubscribe = __ModCore_NativeGameSubscribe
@@ -85,6 +86,7 @@ namespace ModManagerCore
     __ModCore_NativeReset = nil
     __ModCore_NativeResetAll = nil
     __ModCore_NativeUiToast = nil
+    __ModCore_NativeUiBanner = nil
     __ModCore_NativeUiItemAcquired = nil
     __ModCore_NativeUiDialog = nil
     __ModCore_NativeGameSubscribe = nil
@@ -407,8 +409,15 @@ namespace ModManagerCore
         },
 
         UI = {
-            Toast = function(text, colorIndex)
-                return nativeUiToast(tostring(text or ""), tonumber(colorIndex) or 0)
+            Toast = function(text, colorOrIndex)
+                if type(colorOrIndex) == "string" then
+                    return nativeUiToast(tostring(text or ""), colorOrIndex, 0)
+                end
+                return nativeUiToast(tostring(text or ""), "", tonumber(colorOrIndex) or 0)
+            end,
+
+            Banner = function(text, color)
+                return nativeUiBanner(tostring(text or ""), type(color) == "string" and color or "")
             end,
 
             ItemAcquired = function(itemDefId, count)
@@ -588,6 +597,7 @@ end
         lua.register_function("__ModCore_NativeReset", &LuaBridge::BridgeReset);
         lua.register_function("__ModCore_NativeResetAll", &LuaBridge::BridgeResetAll);
         lua.register_function("__ModCore_NativeUiToast", &LuaBridge::BridgeUiToast);
+        lua.register_function("__ModCore_NativeUiBanner", &LuaBridge::BridgeUiBanner);
         lua.register_function("__ModCore_NativeUiItemAcquired", &LuaBridge::BridgeUiItemAcquired);
         lua.register_function("__ModCore_NativeUiDialog", &LuaBridge::BridgeUiDialog);
         lua.register_function("__ModCore_NativeGameSubscribe", &LuaBridge::BridgeGameSubscribe);
@@ -941,12 +951,35 @@ end
             return 1;
         }
         const std::string text(lua.get_string(1));
+        std::string color{};
+        if (lua.get_stack_size() >= 1 && lua.is_string(1))
+        {
+            color = std::string(lua.get_string(1));
+        }
         int32_t colorIndex = 0;
         if (lua.get_stack_size() >= 1 && lua.is_number(1))
         {
             colorIndex = static_cast<int32_t>(lua.get_integer(1));
         }
-        ShowToast(text, colorIndex);
+        ShowToast(text, color, colorIndex);
+        lua.set_bool(true);
+        return 1;
+    }
+
+    auto LuaBridge::BridgeUiBanner(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        if (lua.get_stack_size() < 1 || !lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string text(lua.get_string(1));
+        std::string color{};
+        if (lua.get_stack_size() >= 1 && lua.is_string(1))
+        {
+            color = std::string(lua.get_string(1));
+        }
+        ShowBanner(text, color);
         lua.set_bool(true);
         return 1;
     }

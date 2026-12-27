@@ -123,7 +123,9 @@ namespace ModManagerCore
     MODMANAGERCORE_API auto ResetAll(bool triggerCallbacks = true) -> bool;
 
     // Native UI API (thread-safe, executed on the GameThread)
-    MODMANAGERCORE_API auto ShowToast(const std::string& text, int32_t colorIndex = 0) -> void;
+    // `color` accepts semantic names ("white", "gold", "green", "red", "orange", "cyan", "blue", "purple") or "#RRGGBB"/"#RRGGBBAA".
+    MODMANAGERCORE_API auto ShowToast(const std::string& text, const std::string& color = {}, int32_t colorIndex = 0) -> void;
+    MODMANAGERCORE_API auto ShowBanner(const std::string& text, const std::string& color = {}) -> void;
     MODMANAGERCORE_API auto ShowItemAcquired(int32_t itemDefId, int32_t count = 1) -> void;
     MODMANAGERCORE_API auto ShowAlert(const std::string& title, const std::string& message, std::function<void()> onClose = {}) -> void;
     MODMANAGERCORE_API auto ShowConfirm(ConfirmOptions options) -> void;

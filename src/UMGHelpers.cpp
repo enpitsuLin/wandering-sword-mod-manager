@@ -1007,6 +1007,47 @@ namespace ModManagerCore::UMG
         return true;
     }
 
+    auto SetTextBlockColor(UObject* textBlock, float r, float g, float b, float a) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(textBlock, L"SetColorAndOpacity");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        auto* slateProp = CastField<FStructProperty>(params.GetInputParam(0));
+        if (!slateProp)
+        {
+            return false;
+        }
+        UStruct* slateStruct = slateProp->GetStruct();
+        void* slatePtr = slateProp->ContainerPtrToValuePtr<void>(params.Raw());
+        if (!slateStruct || !slatePtr)
+        {
+            return false;
+        }
+
+        if (auto* specProp = CastField<FStructProperty>(slateStruct->GetPropertyByNameInChain(L"SpecifiedColor")))
+        {
+            UStruct* colorStruct = specProp->GetStruct();
+            void* colorPtr = specProp->ContainerPtrToValuePtr<void>(slatePtr);
+            SetStructFloatField(colorStruct, colorPtr, L"R", r);
+            SetStructFloatField(colorStruct, colorPtr, L"G", g);
+            SetStructFloatField(colorStruct, colorPtr, L"B", b);
+            SetStructFloatField(colorStruct, colorPtr, L"A", a);
+        }
+        if (FProperty* ruleProp = slateStruct->GetPropertyByNameInChain(L"ColorUseRule"))
+        {
+            if (auto* ptr = ruleProp->ContainerPtrToValuePtr<uint8_t>(slatePtr))
+            {
+                *ptr = 0; // ESlateColorStylingMode::UseColor_Specified
+            }
+        }
+
+        textBlock->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
     auto SetImageBrushFromTexture(UObject* image, UObject* texture, bool matchSize) -> bool
     {
         if (!IsValid(texture))
@@ -1285,6 +1326,25 @@ namespace ModManagerCore::UMG
         }
 
         popupVM->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto ShowNativeBanner(std::wstring_view message) -> bool
+    {
+        UObject* globalMsgVM = UObjectGlobals::FindFirstOf(STR("GlobalMessageModuleVM"));
+        if (!IsValid(globalMsgVM))
+        {
+            return false;
+        }
+        UFunction* fn = FindFunctionOnObject(globalMsgVM, L"ShowMessage");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        const std::wstring owned(message);
+        params.SetArg<FText>(0, FText(owned.c_str()));
+        globalMsgVM->ProcessEvent(fn, params.Raw());
         return true;
     }
 

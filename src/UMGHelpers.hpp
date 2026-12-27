@@ -85,6 +85,7 @@ namespace ModManagerCore::UMG
     auto SetScrollOffset(RC::Unreal::UObject* scrollBox, float offset) -> bool;
 
     auto SetTextBlockText(RC::Unreal::UObject* textBlock, std::wstring_view text) -> bool;
+    auto SetTextBlockColor(RC::Unreal::UObject* textBlock, float r, float g, float b, float a = 1.0f) -> bool;
     auto SetImageBrushFromTexture(RC::Unreal::UObject* image, RC::Unreal::UObject* texture, bool matchSize = false) -> bool;
     auto MakeButtonTransparent(RC::Unreal::UObject* button) -> bool;
 
@@ -108,6 +109,7 @@ namespace ModManagerCore::UMG
     auto CallSyncTabIndex(RC::Unreal::UObject* configView, int32_t tabIndex) -> bool;
     auto CallPlayEditingAnim(RC::Unreal::UObject* inputItem) -> bool;
     auto ShowNativeToast(std::wstring_view message, int32_t colorIndex = 0) -> bool;
+    auto ShowNativeBanner(std::wstring_view message) -> bool;
     auto ShowNativeItemAcquired(int32_t itemDefId, int32_t count) -> bool;
     auto SetInputModeGameAndUI(RC::Unreal::UObject* playerController, RC::Unreal::UObject* focusWidget) -> bool;
     auto SetInputModeGameOnly(RC::Unreal::UObject* playerController) -> bool;

@@ -802,12 +802,22 @@ namespace ModManagerCore
         return ConfigStore::Instance().ResetAll(triggerCallbacks);
     }
 
-    MODMANAGERCORE_API auto ShowToast(const std::string& text, int32_t colorIndex) -> void
+    MODMANAGERCORE_API auto ShowToast(const std::string& text, const std::string& color, int32_t colorIndex) -> void
     {
         UiCommand cmd{};
         cmd.type = UiCommandType::Toast;
         cmd.text = text;
+        cmd.color = color;
         cmd.intArg1 = colorIndex;
+        ConfigStore::Instance().EnqueueUiCommand(std::move(cmd));
+    }
+
+    MODMANAGERCORE_API auto ShowBanner(const std::string& text, const std::string& color) -> void
+    {
+        UiCommand cmd{};
+        cmd.type = UiCommandType::Banner;
+        cmd.text = text;
+        cmd.color = color;
         ConfigStore::Instance().EnqueueUiCommand(std::move(cmd));
     }
 

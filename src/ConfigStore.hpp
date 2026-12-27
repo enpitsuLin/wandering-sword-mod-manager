@@ -53,6 +53,7 @@ namespace ModManagerCore
     enum class UiCommandType : uint8_t
     {
         Toast,
+        Banner,
         ItemAcquired,
         Dialog,
     };
@@ -61,6 +62,7 @@ namespace ModManagerCore
     {
         UiCommandType type{UiCommandType::Toast};
         std::string text{};
+        std::string color{};
         int32_t intArg1{0};
         int32_t intArg2{1};
         ConfirmOptions dialog{};

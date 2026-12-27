@@ -91,14 +91,22 @@ function Menu.Reset(modId, triggerCallbacks) end
 ---@return boolean
 function Menu.ResetAll(triggerCallbacks) end
 
+---@alias ModCoreColorName "white" | "default" | "gold" | "yellow" | "green" | "success" | "red" | "error" | "danger" | "orange" | "warning" | "cyan" | "info" | "blue" | "purple" | "epic"
+
 ---@class ModCoreUIModule
 local UI = {}
 
 ---弹出原版风格浮动轻提示（自动排队播放动画）
 ---@param text string 提示文案
----@param colorIndex? integer 颜色索引（默认 0）
+---@param colorOrIndex? ModCoreColorName | string | integer 预设色名、"#RRGGBB" 十六进制色，或原版颜色索引
 ---@return boolean
-function UI.Toast(text, colorIndex) end
+function UI.Toast(text, colorOrIndex) end
+
+---弹出原版屏幕居中渐变横幅轻提醒（同“某某加入了队伍”样式）
+---@param text string 提示文案
+---@param color? ModCoreColorName | string 预设色名或 "#RRGGBB" 十六进制色（默认原版白色）
+---@return boolean
+function UI.Banner(text, color) end
 
 ---弹出原版左侧获得物品提示
 ---@param itemDefId integer 物品定义 ID

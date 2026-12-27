@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -151,9 +152,22 @@ namespace ModManagerCore
         std::vector<CachedHotkey> m_cachedHotkeys{};
         std::array<bool, 256> m_prevVkDown{};
 
+        struct PendingTextColor
+        {
+            std::wstring text{};
+            float r{1.0f};
+            float g{1.0f};
+            float b{1.0f};
+            float a{1.0f};
+        };
+
         // Active modal Alert/Confirm dialog state (GameThread only)
         bool m_hasActiveDialog{false};
         ActiveDialogState m_activeDialog{};
         bool m_prevDialogEscDown{false};
+
+        // Pending custom colors for queued Toast / Banner messages
+        std::deque<PendingTextColor> m_pendingToastColors{};
+        std::deque<PendingTextColor> m_pendingBannerColors{};
     };
 } // namespace ModManagerCore
