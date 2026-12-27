@@ -262,6 +262,7 @@ namespace ModManagerCore
         {
             RuntimeSectionState secState{};
             secState.title = secDef.title.empty() ? state.title : std::move(secDef.title);
+            secState.collapsed = secDef.collapsed;
             for (auto& itemDef : secDef.items)
             {
                 RuntimeItemState itemState{};
@@ -323,8 +324,11 @@ namespace ModManagerCore
             }
         }
 
-        // Drop any queued callbacks targeting this stopping Lua mod
+        // Drop any queued callbacks and dialogs targeting this stopping Lua mod
         std::erase_if(m_pendingCallbacks, [&](const PendingCallback& cb) { return cb.luaOwnerMod == luaOwnerMod; });
+        std::erase_if(m_pendingUiCommands, [&](const UiCommand& cmd) {
+            return cmd.type == UiCommandType::Dialog && cmd.dialog.luaOwnerMod == luaOwnerMod;
+        });
 
         if (anyRemoved)
         {
@@ -514,6 +518,92 @@ namespace ModManagerCore
         return true;
     }
 
+    auto ConfigStore::ResetMod(const std::string& modId, bool triggerCallbacks) -> bool
+    {
+        std::lock_guard lock{m_mutex};
+        auto modIt = m_mods.find(modId);
+        if (modIt == m_mods.end())
+        {
+            return false;
+        }
+
+        auto& mod = modIt->second;
+        bool anyChanged = false;
+        for (auto& sec : mod.sections)
+        {
+            for (auto& item : sec.items)
+            {
+                if (item.def.type == ItemType::Button || item.def.type == ItemType::Info)
+                {
+                    continue;
+                }
+                const SettingValue defVal = DefaultValueForItem(item.def);
+                const bool valChanged = !ValuesEqual(item.value, defVal);
+                const bool enChanged = (item.enabled != item.def.enabled);
+                item.value = defVal;
+                item.enabled = item.def.enabled;
+
+                if (valChanged || enChanged)
+                {
+                    anyChanged = true;
+                }
+                if (triggerCallbacks && (item.def.onChange || item.def.luaCallbackRef > 0))
+                {
+                    PendingCallback cb{};
+                    cb.modId = mod.id;
+                    cb.key = item.def.key;
+                    cb.isClick = false;
+                    cb.value = item.value;
+                    cb.cppOnChange = item.def.onChange;
+                    cb.luaOwnerMod = item.def.luaOwnerMod;
+                    cb.luaCallbackRef = item.def.luaCallbackRef;
+                    m_pendingCallbacks.push_back(std::move(cb));
+                }
+            }
+        }
+
+        if (anyChanged)
+        {
+            m_valueVersion.fetch_add(1, std::memory_order_release);
+            SaveModConfigLocked(mod);
+        }
+        return true;
+    }
+
+    auto ConfigStore::ResetAll(bool triggerCallbacks) -> bool
+    {
+        std::lock_guard lock{m_mutex};
+        bool ok = false;
+        for (const auto& [modId, _] : m_mods)
+        {
+            if (ResetMod(modId, triggerCallbacks))
+            {
+                ok = true;
+            }
+        }
+        return ok;
+    }
+
+    auto ConfigStore::EnqueueUiCommand(UiCommand cmd) -> void
+    {
+        std::lock_guard lock{m_mutex};
+        m_pendingUiCommands.push_back(std::move(cmd));
+    }
+
+    auto ConfigStore::EnqueueCallback(PendingCallback cb) -> void
+    {
+        std::lock_guard lock{m_mutex};
+        m_pendingCallbacks.push_back(std::move(cb));
+    }
+
+    auto ConfigStore::DrainUiCommands() -> std::vector<UiCommand>
+    {
+        std::lock_guard lock{m_mutex};
+        std::vector<UiCommand> drained{};
+        drained.swap(m_pendingUiCommands);
+        return drained;
+    }
+
     auto ConfigStore::GetSnapshot() const -> std::vector<RuntimeModState>
     {
         std::lock_guard lock{m_mutex};
@@ -700,5 +790,53 @@ namespace ModManagerCore
     MODMANAGERCORE_API auto SetEnabled(const std::string& modId, const std::string& key, bool enabled) -> bool
     {
         return ConfigStore::Instance().SetEnabled(modId, key, enabled);
+    }
+
+    MODMANAGERCORE_API auto ResetMod(const std::string& modId, bool triggerCallbacks) -> bool
+    {
+        return ConfigStore::Instance().ResetMod(modId, triggerCallbacks);
+    }
+
+    MODMANAGERCORE_API auto ResetAll(bool triggerCallbacks) -> bool
+    {
+        return ConfigStore::Instance().ResetAll(triggerCallbacks);
+    }
+
+    MODMANAGERCORE_API auto ShowToast(const std::string& text, int32_t colorIndex) -> void
+    {
+        UiCommand cmd{};
+        cmd.type = UiCommandType::Toast;
+        cmd.text = text;
+        cmd.intArg1 = colorIndex;
+        ConfigStore::Instance().EnqueueUiCommand(std::move(cmd));
+    }
+
+    MODMANAGERCORE_API auto ShowItemAcquired(int32_t itemDefId, int32_t count) -> void
+    {
+        UiCommand cmd{};
+        cmd.type = UiCommandType::ItemAcquired;
+        cmd.intArg1 = itemDefId;
+        cmd.intArg2 = count;
+        ConfigStore::Instance().EnqueueUiCommand(std::move(cmd));
+    }
+
+    MODMANAGERCORE_API auto ShowAlert(const std::string& title, const std::string& message, std::function<void()> onClose) -> void
+    {
+        UiCommand cmd{};
+        cmd.type = UiCommandType::Dialog;
+        cmd.dialog.title = title;
+        cmd.dialog.message = message;
+        cmd.dialog.confirmText = "确定";
+        cmd.dialog.showCancel = false;
+        cmd.dialog.onConfirm = std::move(onClose);
+        ConfigStore::Instance().EnqueueUiCommand(std::move(cmd));
+    }
+
+    MODMANAGERCORE_API auto ShowConfirm(ConfirmOptions options) -> void
+    {
+        UiCommand cmd{};
+        cmd.type = UiCommandType::Dialog;
+        cmd.dialog = std::move(options);
+        ConfigStore::Instance().EnqueueUiCommand(std::move(cmd));
     }
 } // namespace ModManagerCore

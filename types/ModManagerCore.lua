@@ -1,0 +1,131 @@
+---@meta ModManagerCore
+
+---@alias ModCoreItemType "toggle" | "select" | "slider" | "keybind" | "button" | "info"
+
+---@class ModCoreItemDef
+---@field type ModCoreItemType 控件类型
+---@field key string 配置键名（同 Mod 内唯一）
+---@field label string 左侧显示名称
+---@field default? boolean|number|string 默认值
+---@field options? string[] 下拉框或开关选项文案
+---@field locked? boolean 是否使用带锁样式下拉框（仅 select/toggle）
+---@field enabled? boolean 初始启用状态（默认 true）
+---@field min? number 滑块最小值（仅 slider）
+---@field max? number 滑块最大值（仅 slider）
+---@field step? number 滑块步长（仅 slider）
+---@field integer? boolean 滑块是否强制取整（默认自动按 min/max/step 推断）
+---@field suffix? string 滑块数值显示后缀，如 "ms" / "%"（仅 slider）
+---@field value? string 静态/动态信息文本（仅 info）
+---@field onChange? fun(value: any, key: string) 值变更回调（在 GameThread 执行）
+---@field onClick? fun(key: string) 按钮点击回调（仅 button，在 GameThread 执行）
+---@field onPress? fun(key: string) 快捷键按下回调（仅 keybind，在 GameThread 执行）
+
+---@class ModCoreSectionDef
+---@field title? string 分组标题（留空则继承 Mod 标题）
+---@field collapsed? boolean 是否初始折叠（默认 false）
+---@field items ModCoreItemDef[] 该分组内的控件列表
+
+---@class ModCoreModSchema
+---@field id? string Mod 唯一标识（留空则自动使用当前 Lua Mod 目录名）
+---@field title? string Mod 显示名称
+---@field order? integer 排序权重（越小越靠前，默认 100）
+---@field sections ModCoreSectionDef[] 折叠分组列表
+
+---@class ModCoreConfirmOptions
+---@field title? string 弹窗标题（默认 "确认"）
+---@field message string 弹窗正文内容
+---@field confirmText? string 确认按钮文案（默认 "确定"）
+---@field cancelText? string 取消按钮文案（默认 "取消"）
+---@field onConfirm? fun() 点击确认回调（在 GameThread 执行）
+---@field onCancel? fun() 点击取消或按 ESC 关闭回调（在 GameThread 执行）
+
+---@class ModCoreMenuModule
+local Menu = {}
+
+---注册或更新一个 Mod 的设置页结构，并自动合并已保存的 JSON 配置
+---@param schema ModCoreModSchema
+---@return boolean
+function Menu.Register(schema) end
+
+---注销指定 Mod 的设置项（Lua Mod 卸载或热重载时也会自动调用）
+---@param modId? string
+---@return boolean
+function Menu.Unregister(modId) end
+
+---读取当前生效的配置值
+---@param modId string
+---@param key string
+---@return any
+function Menu.Get(modId, key) end
+
+---更新配置值、写入 JSON 并同步 UI 控件
+---@param modId string
+---@param key string
+---@param value boolean|number|string
+---@param triggerCallback? boolean 是否触发 onChange（默认 false）
+---@return boolean
+function Menu.Set(modId, key, value, triggerCallback) end
+
+---动态更新 info 行文案
+---@param modId string
+---@param key string
+---@param text string
+---@return boolean
+function Menu.SetInfo(modId, key, text) end
+
+---动态启用或禁用控件
+---@param modId string
+---@param key string
+---@param enabled boolean
+---@return boolean
+function Menu.SetEnabled(modId, key, enabled) end
+
+---将指定 Mod 的全部配置恢复为默认值
+---@param modId? string
+---@param triggerCallbacks? boolean 是否触发 onChange（默认 true）
+---@return boolean
+function Menu.Reset(modId, triggerCallbacks) end
+
+---将所有已注册 Mod 的配置恢复为默认值
+---@param triggerCallbacks? boolean 是否触发 onChange（默认 true）
+---@return boolean
+function Menu.ResetAll(triggerCallbacks) end
+
+---@class ModCoreUIModule
+local UI = {}
+
+---弹出原版风格浮动轻提示（自动排队播放动画）
+---@param text string 提示文案
+---@param colorIndex? integer 颜色索引（默认 0）
+---@return boolean
+function UI.Toast(text, colorIndex) end
+
+---弹出原版左侧获得物品提示
+---@param itemDefId integer 物品定义 ID
+---@param count? integer 数量（默认 1）
+---@return boolean
+function UI.ItemAcquired(itemDefId, count) end
+
+---弹出原版居中单按钮消息框
+---@param title string 标题
+---@param message string 正文
+---@param onClose? fun() 关闭回调
+---@return boolean
+function UI.Alert(title, message, onClose) end
+
+---弹出原版居中双按钮确认框
+---@param options ModCoreConfirmOptions
+---@return boolean
+function UI.Confirm(options) end
+
+---@class ModManagerCoreModule
+---@field Version string 模块版本号
+---@field Menu ModCoreMenuModule 设置菜单与持久化配置 API
+---@field UI ModCoreUIModule 原版风格提示与弹窗 API
+local ModManagerCore = {
+    Version = "1.1.0",
+    Menu = Menu,
+    UI = UI,
+}
+
+return ModManagerCore

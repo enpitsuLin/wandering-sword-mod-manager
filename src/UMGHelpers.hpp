@@ -59,11 +59,14 @@ namespace ModManagerCore::UMG
     auto IsVisible(RC::Unreal::UObject* widget) -> bool;
 
     auto AddChild(RC::Unreal::UObject* panel, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
+    auto AddChildToCanvas(RC::Unreal::UObject* canvasPanel, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
     auto AddChildToVerticalBox(RC::Unreal::UObject* vbox, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
     auto AddChildToHorizontalBox(RC::Unreal::UObject* hbox, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
     auto AddChildToOverlay(RC::Unreal::UObject* overlay, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
     auto ClearChildren(RC::Unreal::UObject* panel) -> bool;
     auto SetNamedSlotContent(RC::Unreal::UObject* namedSlot, RC::Unreal::UObject* content) -> bool;
+    auto AddToViewport(RC::Unreal::UObject* userWidget, int32_t zOrder) -> bool;
+    auto RemoveFromParent(RC::Unreal::UObject* widget) -> bool;
 
     auto SetSlotPadding(RC::Unreal::UObject* slot, float left, float top, float right, float bottom) -> bool;
     auto SetSlotHorizontalAlignment(RC::Unreal::UObject* slot, uint8_t align) -> bool;
@@ -71,7 +74,9 @@ namespace ModManagerCore::UMG
     auto SetCanvasSlotSize(RC::Unreal::UObject* canvasSlot, float width, float height) -> bool;
     auto SetCanvasSlotPosition(RC::Unreal::UObject* canvasSlot, float x, float y) -> bool;
     auto SetCanvasSlotRightOffset(RC::Unreal::UObject* canvasSlot, float rightOffset) -> bool;
+    auto CopyCanvasSlotLayout(RC::Unreal::UObject* srcSlot, RC::Unreal::UObject* dstSlot) -> bool;
     auto SetSizeBoxOverrides(RC::Unreal::UObject* sizeBox, float width, float height) -> bool;
+    auto SetBorderBrushColor(RC::Unreal::UObject* border, float r, float g, float b, float a) -> bool;
 
     auto SetActiveWidget(RC::Unreal::UObject* switcher, RC::Unreal::UObject* widget) -> bool;
     auto GetActiveWidget(RC::Unreal::UObject* switcher) -> RC::Unreal::UObject*;
@@ -100,4 +105,10 @@ namespace ModManagerCore::UMG
     auto CallUpdateActiveStatus(RC::Unreal::UObject* tabBtn, bool isActive) -> bool;
     auto CallSyncTabIndex(RC::Unreal::UObject* configView, int32_t tabIndex) -> bool;
     auto CallPlayEditingAnim(RC::Unreal::UObject* inputItem) -> bool;
+    auto ShowNativeToast(std::wstring_view message, int32_t colorIndex = 0) -> bool;
+    auto ShowNativeItemAcquired(int32_t itemDefId, int32_t count) -> bool;
+    auto SetInputModeGameAndUI(RC::Unreal::UObject* playerController, RC::Unreal::UObject* focusWidget) -> bool;
+    auto SetInputModeGameOnly(RC::Unreal::UObject* playerController) -> bool;
+    auto GetShowMouseCursor(RC::Unreal::UObject* playerController) -> bool;
+    auto SetShowMouseCursor(RC::Unreal::UObject* playerController, bool show) -> bool;
 } // namespace ModManagerCore::UMG

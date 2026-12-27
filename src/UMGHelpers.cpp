@@ -540,6 +540,24 @@ namespace ModManagerCore::UMG
         return IsValid(slot) ? slot : nullptr;
     }
 
+    auto AddChildToCanvas(UObject* canvasPanel, UObject* child) -> UObject*
+    {
+        if (!IsValid(child))
+        {
+            return nullptr;
+        }
+        UFunction* fn = FindFunctionOnObject(canvasPanel, L"AddChildToCanvas");
+        if (!fn)
+        {
+            return nullptr;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<UObject*>(0, child);
+        canvasPanel->ProcessEvent(fn, params.Raw());
+        UObject* slot = params.GetReturn<UObject*>(nullptr);
+        return IsValid(slot) ? slot : nullptr;
+    }
+
     auto AddChildToVerticalBox(UObject* vbox, UObject* child) -> UObject*
     {
         if (!IsValid(child))
@@ -620,6 +638,31 @@ namespace ModManagerCore::UMG
         ParamBuffer params{fn};
         params.SetArg<UObject*>(0, content);
         namedSlot->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto AddToViewport(UObject* userWidget, int32_t zOrder) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(userWidget, L"AddToViewport");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<int32_t>(0, zOrder);
+        userWidget->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto RemoveFromParent(UObject* widget) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(widget, L"RemoveFromParent");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        widget->ProcessEvent(fn, params.Raw());
         return true;
     }
 
@@ -762,6 +805,68 @@ namespace ModManagerCore::UMG
         return true;
     }
 
+    auto CopyCanvasSlotLayout(UObject* srcSlot, UObject* dstSlot) -> bool
+    {
+        if (!IsValid(srcSlot) || !IsValid(dstSlot))
+        {
+            return false;
+        }
+
+        auto copyStructProp = [&](std::wstring_view getFnName, std::wstring_view setFnName) {
+            UFunction* getFn = FindFunctionOnObject(srcSlot, getFnName);
+            UFunction* setFn = FindFunctionOnObject(dstSlot, setFnName);
+            if (!getFn || !setFn)
+            {
+                return;
+            }
+            ParamBuffer getParams{getFn};
+            srcSlot->ProcessEvent(getFn, getParams.Raw());
+            auto* retProp = CastField<FStructProperty>(getParams.GetReturnParam());
+            ParamBuffer setParams{setFn};
+            auto* argProp = CastField<FStructProperty>(setParams.GetInputParam(0));
+            if (!retProp || !argProp)
+            {
+                return;
+            }
+            const int32_t elemSize = argProp->GetElementSize();
+            if (elemSize > 0 && elemSize == retProp->GetElementSize())
+            {
+                std::memcpy(argProp->ContainerPtrToValuePtr<void>(setParams.Raw()),
+                            retProp->ContainerPtrToValuePtr<void>(getParams.Raw()),
+                            static_cast<size_t>(elemSize));
+                dstSlot->ProcessEvent(setFn, setParams.Raw());
+            }
+        };
+
+        copyStructProp(L"GetAnchors", L"SetAnchors");
+        copyStructProp(L"GetAlignment", L"SetAlignment");
+        copyStructProp(L"GetOffsets", L"SetOffsets");
+
+        if (UFunction* getAuto = FindFunctionOnObject(srcSlot, L"GetAutoSize"))
+        {
+            if (UFunction* setAuto = FindFunctionOnObject(dstSlot, L"SetAutoSize"))
+            {
+                ParamBuffer gp{getAuto};
+                srcSlot->ProcessEvent(getAuto, gp.Raw());
+                ParamBuffer sp{setAuto};
+                sp.SetBoolArg(0, gp.GetBoolReturn(false));
+                dstSlot->ProcessEvent(setAuto, sp.Raw());
+            }
+        }
+        if (UFunction* getZ = FindFunctionOnObject(srcSlot, L"GetZOrder"))
+        {
+            if (UFunction* setZ = FindFunctionOnObject(dstSlot, L"SetZOrder"))
+            {
+                ParamBuffer gp{getZ};
+                srcSlot->ProcessEvent(getZ, gp.Raw());
+                ParamBuffer sp{setZ};
+                sp.SetArg<int32_t>(0, gp.GetReturn<int32_t>(0) + 1);
+                dstSlot->ProcessEvent(setZ, sp.Raw());
+            }
+        }
+        return true;
+    }
+
     auto SetSizeBoxOverrides(UObject* sizeBox, float width, float height) -> bool
     {
         if (!IsValid(sizeBox))
@@ -785,6 +890,29 @@ namespace ModManagerCore::UMG
             okH = true;
         }
         return okW || okH;
+    }
+
+    auto SetBorderBrushColor(UObject* border, float r, float g, float b, float a) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(border, L"SetBrushColor");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        auto* argProp = CastField<FStructProperty>(params.GetInputParam(0));
+        if (!argProp)
+        {
+            return false;
+        }
+        UStruct* colorStruct = argProp->GetStruct();
+        void* colorPtr = argProp->ContainerPtrToValuePtr<void>(params.Raw());
+        SetStructFloatField(colorStruct, colorPtr, L"R", r);
+        SetStructFloatField(colorStruct, colorPtr, L"G", g);
+        SetStructFloatField(colorStruct, colorPtr, L"B", b);
+        SetStructFloatField(colorStruct, colorPtr, L"A", a);
+        border->ProcessEvent(fn, params.Raw());
+        return true;
     }
 
     auto SetActiveWidget(UObject* switcher, UObject* widget) -> bool
@@ -1071,5 +1199,150 @@ namespace ModManagerCore::UMG
         ParamBuffer params{fn};
         inputItem->ProcessEvent(fn, params.Raw());
         return true;
+    }
+
+    auto ShowNativeToast(std::wstring_view message, int32_t colorIndex) -> bool
+    {
+        UObject* popupVM = UObjectGlobals::FindFirstOf(STR("JHNeoUICommonPopupMsgVM"));
+        if (!IsValid(popupVM))
+        {
+            return false;
+        }
+        UFunction* fn = FindFunctionOnObject(popupVM, L"Show_ItemAcquiredCommon");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        auto* itemProp = CastField<FStructProperty>(params.GetInputParam(0));
+        if (!itemProp)
+        {
+            return false;
+        }
+        UStruct* itemStruct = itemProp->GetStruct();
+        void* itemPtr = itemProp->ContainerPtrToValuePtr<void>(params.Raw());
+        if (!itemStruct || !itemPtr)
+        {
+            return false;
+        }
+
+        if (FProperty* contentProp = itemStruct->GetPropertyByNameInChain(L"MsgContent"))
+        {
+            if (auto* ptr = contentProp->ContainerPtrToValuePtr<FText>(itemPtr))
+            {
+                const std::wstring owned(message);
+                *ptr = FText(owned.c_str());
+            }
+        }
+        if (FProperty* numProp = itemStruct->GetPropertyByNameInChain(L"MsgNum"))
+        {
+            if (auto* ptr = numProp->ContainerPtrToValuePtr<int32_t>(itemPtr))
+            {
+                *ptr = 0;
+            }
+        }
+        if (FProperty* colorProp = itemStruct->GetPropertyByNameInChain(L"ColorIndex"))
+        {
+            if (auto* ptr = colorProp->ContainerPtrToValuePtr<int32_t>(itemPtr))
+            {
+                *ptr = colorIndex;
+            }
+        }
+
+        popupVM->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto ShowNativeItemAcquired(int32_t itemDefId, int32_t count) -> bool
+    {
+        UObject* popupVM = UObjectGlobals::FindFirstOf(STR("JHNeoUICommonPopupMsgVM"));
+        if (!IsValid(popupVM))
+        {
+            return false;
+        }
+        UFunction* fn = FindFunctionOnObject(popupVM, L"Show_ItemAcquiredByItem");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<int32_t>(0, itemDefId);
+        params.SetArg<int32_t>(1, count);
+        popupVM->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto SetInputModeGameAndUI(UObject* playerController, UObject* focusWidget) -> bool
+    {
+        if (!IsValid(playerController))
+        {
+            return false;
+        }
+        UObject* lib = UObjectGlobals::StaticFindObject(nullptr, nullptr, STR("/Script/UMG.Default__WidgetBlueprintLibrary"));
+        if (!IsValid(lib))
+        {
+            return false;
+        }
+        UFunction* fn = FindFunctionOnObject(lib, L"SetInputMode_GameAndUIEx");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<UObject*>(0, playerController);
+        params.SetArg<UObject*>(1, focusWidget);
+        params.SetArg<uint8_t>(2, 0); // EMouseLockMode::DoNotLock
+        params.SetBoolArg(3, false);  // bHideCursorDuringCapture
+        lib->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto SetInputModeGameOnly(UObject* playerController) -> bool
+    {
+        if (!IsValid(playerController))
+        {
+            return false;
+        }
+        UObject* lib = UObjectGlobals::StaticFindObject(nullptr, nullptr, STR("/Script/UMG.Default__WidgetBlueprintLibrary"));
+        if (!IsValid(lib))
+        {
+            return false;
+        }
+        UFunction* fn = FindFunctionOnObject(lib, L"SetInputMode_GameOnly");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<UObject*>(0, playerController);
+        lib->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto GetShowMouseCursor(UObject* playerController) -> bool
+    {
+        if (!IsValid(playerController))
+        {
+            return false;
+        }
+        FProperty* prop = playerController->GetPropertyByNameInChain(L"bShowMouseCursor");
+        if (!prop)
+        {
+            return false;
+        }
+        if (auto* boolProp = CastField<FBoolProperty>(prop))
+        {
+            return boolProp->GetPropertyValueInContainer(playerController);
+        }
+        if (auto* ptr = prop->ContainerPtrToValuePtr<bool>(playerController))
+        {
+            return *ptr;
+        }
+        return false;
+    }
+
+    auto SetShowMouseCursor(UObject* playerController, bool show) -> bool
+    {
+        return SetBoolProp(playerController, L"bShowMouseCursor", show);
     }
 } // namespace ModManagerCore::UMG

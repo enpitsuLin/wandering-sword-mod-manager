@@ -1,6 +1,10 @@
 -- Triggers the game's built-in auto-save after transitioning to a new scene map.
 
 local UEHelpers = require("UEHelpers")
+local okCore, ModCore = pcall(require, "ModManagerCore")
+if not okCore then
+    ModCore = nil
+end
 
 local MOD_ID = "AutoSaveMod"
 local MOD_TITLE = "过图自动存档"
@@ -52,23 +56,31 @@ local function canSaveNow(gameInstance)
     return true, "ok"
 end
 
-local function tryAutoSave()
+local function tryAutoSave(showFeedback)
     if not isValid(state.managerFuncLib) then
-        return
+        return false
     end
     local world = UEHelpers.GetWorld()
     local gameInstance = isValid(world) and world.OwningGameInstance or nil
     local ok, reason = canSaveNow(gameInstance)
     if not ok then
         log("auto save skipped: " .. tostring(reason))
-        return
+        if showFeedback and ModCore then
+            ModCore.UI.Toast("当前场景无法自动存档")
+        end
+        return false
     end
 
     local saveManager = state.managerFuncLib:GetSaveManager()
     if isValid(saveManager) then
         saveManager:AutoSave()
         log("auto save succeeded")
+        if showFeedback and ModCore then
+            ModCore.UI.Toast("自动存档成功")
+        end
+        return true
     end
+    return false
 end
 
 local function installHooks()
@@ -123,11 +135,11 @@ local function waitForPlayerController(callback)
 end
 
 local function registerMenu()
-    if not ModMenu then
+    if not ModCore then
         return
     end
 
-    ModMenu.Register({
+    ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
         order = MENU_ORDER,
@@ -149,7 +161,7 @@ local function registerMenu()
                         key = "save_now",
                         label = "立即自动存档",
                         onClick = function()
-                            tryAutoSave()
+                            tryAutoSave(true)
                         end,
                     },
                 },
@@ -157,7 +169,7 @@ local function registerMenu()
         },
     })
 
-    config.enabled = ModMenu.Get(MOD_ID, "enabled") ~= false
+    config.enabled = ModCore.Menu.Get(MOD_ID, "enabled") ~= false
 end
 
 local function start()

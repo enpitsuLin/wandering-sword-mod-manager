@@ -3,6 +3,10 @@
 
 local UEHelpers = require("UEHelpers")
 local TownMaps = require("town_maps")
+local okCore, ModCore = pcall(require, "ModManagerCore")
+if not okCore then
+    ModCore = nil
+end
 
 local MOD_ID = "TownAutoHealMod"
 local MOD_TITLE = "进城自动回满"
@@ -231,11 +235,11 @@ local function pollTick()
 end
 
 local function registerMenu()
-    if not ModMenu then
+    if not ModCore then
         return
     end
 
-    ModMenu.Register({
+    ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
         order = MENU_ORDER,
@@ -250,7 +254,7 @@ local function registerMenu()
                         default = config.enabled,
                         onChange = function(val)
                             config.enabled = val == true
-                            ModMenu.SetEnabled(MOD_ID, "trigger_mode", config.enabled)
+                            ModCore.Menu.SetEnabled(MOD_ID, "trigger_mode", config.enabled)
                         end,
                     },
                     {
@@ -268,7 +272,11 @@ local function registerMenu()
                         key = "heal_now",
                         label = "立即回满全队状态",
                         onClick = function()
-                            restoreParty()
+                            if restoreParty() then
+                                ModCore.UI.Toast("已恢复全队气血、真气与精力")
+                            else
+                                ModCore.UI.Toast("当前无法恢复队伍状态")
+                            end
                         end,
                     },
                 },
@@ -276,9 +284,9 @@ local function registerMenu()
         },
     })
 
-    config.enabled = ModMenu.Get(MOD_ID, "enabled") ~= false
-    config.triggerMode = tostring(ModMenu.Get(MOD_ID, "trigger_mode") or TRIGGER_OVERWORLD_ONLY)
-    ModMenu.SetEnabled(MOD_ID, "trigger_mode", config.enabled)
+    config.enabled = ModCore.Menu.Get(MOD_ID, "enabled") ~= false
+    config.triggerMode = tostring(ModCore.Menu.Get(MOD_ID, "trigger_mode") or TRIGGER_OVERWORLD_ONLY)
+    ModCore.Menu.SetEnabled(MOD_ID, "trigger_mode", config.enabled)
 end
 
 local function start()

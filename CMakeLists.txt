@@ -70,8 +70,10 @@ add_custom_command(TARGET ModManagerCore POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${MOD_STAGE_DIR}/dlls"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${MOD_STAGE_DIR}/assets"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${MOD_STAGE_DIR}/configs"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${MOD_STAGE_DIR}/types"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:ModManagerCore>" "${MOD_STAGE_DIR}/dlls/main.dll"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/assets/mod_tab_icon.png" "${MOD_STAGE_DIR}/assets/mod_tab_icon.png"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/types/ModManagerCore.lua" "${MOD_STAGE_DIR}/types/ModManagerCore.lua"
     COMMENT "Staging ModManagerCore UE4SS mod package to ${MOD_STAGE_DIR}"
 )
 
@@ -81,8 +83,10 @@ if(GAME_UE4SS_MODS_DIR)
     add_custom_command(TARGET ModManagerCore POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_UE4SS_MODS_DIR}/ModManagerCore/dlls"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_UE4SS_MODS_DIR}/ModManagerCore/assets"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_UE4SS_MODS_DIR}/shared/types"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:ModManagerCore>" "${GAME_UE4SS_MODS_DIR}/ModManagerCore/dlls/main.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/assets/mod_tab_icon.png" "${GAME_UE4SS_MODS_DIR}/ModManagerCore/assets/mod_tab_icon.png"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/types/ModManagerCore.lua" "${GAME_UE4SS_MODS_DIR}/shared/types/ModManagerCore.lua"
         COMMENT "Deploying ModManagerCore to ${GAME_UE4SS_MODS_DIR}/ModManagerCore"
     )
 endif()

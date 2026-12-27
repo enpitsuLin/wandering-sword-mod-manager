@@ -2,6 +2,10 @@
 
 local UEHelpers = require("UEHelpers")
 local TraceTargets = require("trace_targets")
+local okCore, ModCore = pcall(require, "ModManagerCore")
+if not okCore then
+    ModCore = nil
+end
 
 local MOD_ID = "DebugTraceMod"
 local MOD_TITLE = "调试函数追踪"
@@ -98,17 +102,18 @@ local function waitForPlayerController(callback)
 end
 
 local function registerMenu()
-    if not ModMenu then
+    if not ModCore then
         return
     end
 
-    ModMenu.Register({
+    ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
         order = MENU_ORDER,
         sections = {
             {
                 title = MOD_TITLE,
+                collapsed = true,
                 items = {
                     {
                         type = "toggle",
@@ -127,7 +132,7 @@ local function registerMenu()
         },
     })
 
-    config.enabled = ModMenu.Get(MOD_ID, "enabled") == true
+    config.enabled = ModCore.Menu.Get(MOD_ID, "enabled") == true
 end
 
 local function start()

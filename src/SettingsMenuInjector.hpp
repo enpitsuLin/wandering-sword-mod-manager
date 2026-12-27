@@ -43,6 +43,7 @@ namespace ModManagerCore
             double maxValue{100.0};
             double step{1.0};
             bool integerOnly{true};
+            std::string suffix{};
 
             int32_t lastComboIndex{-1};
             float lastSliderNorm{-1.0f};
@@ -57,6 +58,7 @@ namespace ModManagerCore
             RC::Unreal::FWeakObjectPtr visualTabBtn{};
             RC::Unreal::FWeakObjectPtr modHitBtn{};
             RC::Unreal::FWeakObjectPtr modPageRoot{};
+            RC::Unreal::FWeakObjectPtr modRevertBtn{};
             bool isModTabActive{false};
             bool wasModBtnHovered{false};
             std::array<bool, 6> wasOrigTabHovered{false, false, false, false, false, false};
@@ -77,9 +79,22 @@ namespace ModManagerCore
             bool enabled{false};
         };
 
+        struct ActiveDialogState
+        {
+            RC::Unreal::FWeakObjectPtr dialogWidget{};
+            std::vector<RC::Unreal::FWeakObjectPtr> proxyObjects{};
+            bool restoreCursorOnClose{false};
+            ConfirmOptions options{};
+        };
+
         auto OnEngineTick() -> void;
         auto OnProcessEventPre(RC::Unreal::UObject* context, RC::Unreal::UFunction* function, void* params) -> void;
         auto OnProcessEventPost(RC::Unreal::UObject* context, RC::Unreal::UFunction* function, void* params) -> void;
+
+        auto ProcessUiCommands() -> void;
+        auto OpenDialog(ConfirmOptions options) -> void;
+        auto CloseActiveDialog(bool confirmed) -> void;
+        auto PollActiveDialog() -> void;
 
         auto InjectIntoConfigView(RC::Unreal::UObject* configView) -> InjectedViewState*;
         auto RebuildModPage(InjectedViewState& state, RC::Unreal::UObject* configView, RC::Unreal::UObject* playerController) -> void;
@@ -135,5 +150,10 @@ namespace ModManagerCore
         uint64_t m_hotkeyCacheVersion{0};
         std::vector<CachedHotkey> m_cachedHotkeys{};
         std::array<bool, 256> m_prevVkDown{};
+
+        // Active modal Alert/Confirm dialog state (GameThread only)
+        bool m_hasActiveDialog{false};
+        ActiveDialogState m_activeDialog{};
+        bool m_prevDialogEscDown{false};
     };
 } // namespace ModManagerCore

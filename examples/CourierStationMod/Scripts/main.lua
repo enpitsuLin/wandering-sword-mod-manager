@@ -1,5 +1,10 @@
 -- Opens the native courier station UI via a configurable hotkey and optionally makes every station free.
 
+local okCore, ModCore = pcall(require, "ModManagerCore")
+if not okCore then
+    ModCore = nil
+end
+
 local MOD_ID = "CourierStationMod"
 local MOD_TITLE = "驿站快捷与免费"
 local MENU_ORDER = 30
@@ -110,7 +115,7 @@ end
 
 local function installHooks()
     -- Fallback to static F2 keybind only when ModManagerCore is not installed.
-    if not ModMenu then
+    if not ModCore then
         if not IsKeyBindRegistered(Key.F2) then
             RegisterKeyBind(Key.F2, function()
                 ExecuteInGameThread(openCourierUI)
@@ -127,11 +132,11 @@ local function installHooks()
 end
 
 local function registerMenu()
-    if not ModMenu then
+    if not ModCore then
         return
     end
 
-    ModMenu.Register({
+    ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
         order = MENU_ORDER,
@@ -146,7 +151,7 @@ local function registerMenu()
                         default = config.hotkeyEnabled,
                         onChange = function(val)
                             config.hotkeyEnabled = val == true
-                            ModMenu.SetEnabled(MOD_ID, "open_hotkey", config.hotkeyEnabled)
+                            ModCore.Menu.SetEnabled(MOD_ID, "open_hotkey", config.hotkeyEnabled)
                         end,
                     },
                     {
@@ -187,10 +192,10 @@ local function registerMenu()
         },
     })
 
-    config.hotkeyEnabled = ModMenu.Get(MOD_ID, "hotkey_enabled") ~= false
-    config.hotkey = tostring(ModMenu.Get(MOD_ID, "open_hotkey") or "F2")
-    config.freeTravel = ModMenu.Get(MOD_ID, "free_travel") ~= false
-    ModMenu.SetEnabled(MOD_ID, "open_hotkey", config.hotkeyEnabled)
+    config.hotkeyEnabled = ModCore.Menu.Get(MOD_ID, "hotkey_enabled") ~= false
+    config.hotkey = tostring(ModCore.Menu.Get(MOD_ID, "open_hotkey") or "F2")
+    config.freeTravel = ModCore.Menu.Get(MOD_ID, "free_travel") ~= false
+    ModCore.Menu.SetEnabled(MOD_ID, "open_hotkey", config.hotkeyEnabled)
 end
 
 local function start()

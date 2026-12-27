@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <exception>
 
 namespace ModManagerCore
@@ -57,22 +58,32 @@ namespace ModManagerCore
             return std::monostate{};
         }
 
-        // Executed inside UE4SS.dll's own Lua VM via LuaMadeSimple::Lua::execute_string.
-        // Keeps callbacks in a Lua-local table indexed by integer ID, eliminating raw lua_* cross-DLL calls.
+        // Executed inside UE4SS.dll's Lua VM via LuaMadeSimple::Lua::execute_string.
+        // Exposes `require("ModManagerCore")` via package.preload with zero global namespace clutter.
         constexpr const char* kLuaBootstrapBody = R"LUA(
-    local nativeRegister = __ModMenu_NativeRegister
-    local nativeUnregister = __ModMenu_NativeUnregister
-    local nativeGet = __ModMenu_NativeGet
-    local nativeSet = __ModMenu_NativeSet
-    local nativeSetInfo = __ModMenu_NativeSetInfo
-    local nativeSetEnabled = __ModMenu_NativeSetEnabled
+    local nativeRegister = __ModCore_NativeRegister
+    local nativeUnregister = __ModCore_NativeUnregister
+    local nativeGet = __ModCore_NativeGet
+    local nativeSet = __ModCore_NativeSet
+    local nativeSetInfo = __ModCore_NativeSetInfo
+    local nativeSetEnabled = __ModCore_NativeSetEnabled
+    local nativeReset = __ModCore_NativeReset
+    local nativeResetAll = __ModCore_NativeResetAll
+    local nativeUiToast = __ModCore_NativeUiToast
+    local nativeUiItemAcquired = __ModCore_NativeUiItemAcquired
+    local nativeUiDialog = __ModCore_NativeUiDialog
 
-    __ModMenu_NativeRegister = nil
-    __ModMenu_NativeUnregister = nil
-    __ModMenu_NativeGet = nil
-    __ModMenu_NativeSet = nil
-    __ModMenu_NativeSetInfo = nil
-    __ModMenu_NativeSetEnabled = nil
+    __ModCore_NativeRegister = nil
+    __ModCore_NativeUnregister = nil
+    __ModCore_NativeGet = nil
+    __ModCore_NativeSet = nil
+    __ModCore_NativeSetInfo = nil
+    __ModCore_NativeSetEnabled = nil
+    __ModCore_NativeReset = nil
+    __ModCore_NativeResetAll = nil
+    __ModCore_NativeUiToast = nil
+    __ModCore_NativeUiItemAcquired = nil
+    __ModCore_NativeUiDialog = nil
 
     local callbacks = {}
     local nextCallbackId = 1
@@ -142,7 +153,7 @@ namespace ModManagerCore
         return id
     end
 
-    function __ModMenu_InvokeCallback(cbId, isClick, value, key)
+    function __ModCore_InvokeCallback(cbId, isClick, value, key)
         local fn = callbacks[cbId]
         if not fn then
             return
@@ -158,80 +169,137 @@ namespace ModManagerCore
         end
     end
 
-    ModMenu = {
-        Version = "1.0.0",
+    local modCore = {
+        Version = "1.1.0",
 
-        Register = function(schema)
-            if type(schema) ~= "table" then
-                return false
-            end
-            local payload = {
-                id = type(schema.id) == "string" and schema.id or ownerMod,
-                title = type(schema.title) == "string" and schema.title or nil,
-                order = type(schema.order) == "number" and schema.order or 100,
-                sections = {},
-            }
-            if type(schema.sections) == "table" then
-                for _, sec in ipairs(schema.sections) do
-                    if type(sec) == "table" then
-                        local outSec = {
-                            title = type(sec.title) == "string" and sec.title or payload.title or payload.id,
-                            items = {},
-                        }
-                        if type(sec.items) == "table" then
-                            for _, item in ipairs(sec.items) do
-                                if type(item) == "table" then
-                                    local itemType = type(item.type) == "string" and item.type or "info"
-                                    local lowerType = itemType:lower()
-                                    local cbFn = (lowerType == "button") and item.onClick or item.onChange
-                                    local pressFn = (lowerType == "keybind") and item.onPress or nil
-                                    local outItem = {
-                                        type = itemType,
-                                        key = item.key,
-                                        label = item.label,
-                                        value = item.value,
-                                        options = item.options,
-                                        locked = item.locked,
-                                        enabled = item.enabled,
-                                        min = item.min,
-                                        max = item.max,
-                                        step = item.step,
-                                        integer = item.integer,
-                                        default = item.default,
-                                        callbackId = registerCallback(cbFn),
-                                        pressCallbackId = registerCallback(pressFn),
-                                    }
-                                    outSec.items[#outSec.items + 1] = outItem
+        Menu = {
+            Register = function(schema)
+                if type(schema) ~= "table" then
+                    return false
+                end
+                local payload = {
+                    id = type(schema.id) == "string" and schema.id or ownerMod,
+                    title = type(schema.title) == "string" and schema.title or nil,
+                    order = type(schema.order) == "number" and schema.order or 100,
+                    sections = {},
+                }
+                if type(schema.sections) == "table" then
+                    for _, sec in ipairs(schema.sections) do
+                        if type(sec) == "table" then
+                            local outSec = {
+                                title = type(sec.title) == "string" and sec.title or payload.title or payload.id,
+                                collapsed = sec.collapsed == true,
+                                items = {},
+                            }
+                            if type(sec.items) == "table" then
+                                for _, item in ipairs(sec.items) do
+                                    if type(item) == "table" then
+                                        local itemType = type(item.type) == "string" and item.type or "info"
+                                        local lowerType = itemType:lower()
+                                        local cbFn = (lowerType == "button") and item.onClick or item.onChange
+                                        local pressFn = (lowerType == "keybind") and item.onPress or nil
+                                        local outItem = {
+                                            type = itemType,
+                                            key = item.key,
+                                            label = item.label,
+                                            value = item.value,
+                                            options = item.options,
+                                            locked = item.locked,
+                                            enabled = item.enabled,
+                                            min = item.min,
+                                            max = item.max,
+                                            step = item.step,
+                                            integer = item.integer,
+                                            suffix = item.suffix,
+                                            default = item.default,
+                                            callbackId = registerCallback(cbFn),
+                                            pressCallbackId = registerCallback(pressFn),
+                                        }
+                                        outSec.items[#outSec.items + 1] = outItem
+                                    end
                                 end
                             end
+                            payload.sections[#payload.sections + 1] = outSec
                         end
-                        payload.sections[#payload.sections + 1] = outSec
                     end
                 end
-            end
-            return nativeRegister(ownerMod, encodeJson(payload))
-        end,
+                return nativeRegister(ownerMod, encodeJson(payload))
+            end,
 
-        Unregister = function(modId)
-            return nativeUnregister(tostring(modId or ownerMod))
-        end,
+            Unregister = function(modId)
+                return nativeUnregister(tostring(modId or ownerMod))
+            end,
 
-        Get = function(modId, key)
-            return nativeGet(tostring(modId or ""), tostring(key or ""))
-        end,
+            Get = function(modId, key)
+                return nativeGet(tostring(modId or ""), tostring(key or ""))
+            end,
 
-        Set = function(modId, key, value, triggerCallback)
-            return nativeSet(tostring(modId or ""), tostring(key or ""), value, triggerCallback == true)
-        end,
+            Set = function(modId, key, value, triggerCallback)
+                return nativeSet(tostring(modId or ""), tostring(key or ""), value, triggerCallback == true)
+            end,
 
-        SetInfo = function(modId, key, text)
-            return nativeSetInfo(tostring(modId or ""), tostring(key or ""), tostring(text or ""))
-        end,
+            SetInfo = function(modId, key, text)
+                return nativeSetInfo(tostring(modId or ""), tostring(key or ""), tostring(text or ""))
+            end,
 
-        SetEnabled = function(modId, key, enabled)
-            return nativeSetEnabled(tostring(modId or ""), tostring(key or ""), enabled == true)
-        end,
+            SetEnabled = function(modId, key, enabled)
+                return nativeSetEnabled(tostring(modId or ""), tostring(key or ""), enabled == true)
+            end,
+
+            Reset = function(modId, triggerCallbacks)
+                local shouldTrigger = (triggerCallbacks == nil) and true or (triggerCallbacks == true)
+                return nativeReset(tostring(modId or ownerMod), shouldTrigger)
+            end,
+
+            ResetAll = function(triggerCallbacks)
+                local shouldTrigger = (triggerCallbacks == nil) and true or (triggerCallbacks == true)
+                return nativeResetAll(shouldTrigger)
+            end,
+        },
+
+        UI = {
+            Toast = function(text, colorIndex)
+                return nativeUiToast(tostring(text or ""), tonumber(colorIndex) or 0)
+            end,
+
+            ItemAcquired = function(itemDefId, count)
+                return nativeUiItemAcquired(tonumber(itemDefId) or 0, tonumber(count) or 1)
+            end,
+
+            Alert = function(title, message, onClose)
+                local payload = {
+                    title = tostring(title or "提示"),
+                    message = tostring(message or ""),
+                    confirmText = "确定",
+                    cancelText = "",
+                    showCancel = false,
+                    confirmCallbackId = registerCallback(onClose),
+                    cancelCallbackId = -1,
+                }
+                return nativeUiDialog(ownerMod, encodeJson(payload))
+            end,
+
+            Confirm = function(opts)
+                if type(opts) ~= "table" then
+                    return false
+                end
+                local payload = {
+                    title = tostring(opts.title or "确认"),
+                    message = tostring(opts.message or ""),
+                    confirmText = tostring(opts.confirmText or "确定"),
+                    cancelText = tostring(opts.cancelText or "取消"),
+                    showCancel = true,
+                    confirmCallbackId = registerCallback(opts.onConfirm),
+                    cancelCallbackId = registerCallback(opts.onCancel),
+                }
+                return nativeUiDialog(ownerMod, encodeJson(payload))
+            end,
+        },
     }
+
+    package.preload["ModManagerCore"] = function()
+        return modCore
+    end
 end
 )LUA";
     } // namespace
@@ -261,12 +329,12 @@ end
 
         try
         {
-            RegisterBridgeFunctions(*targetMain, ownerMod);
+            InstallModuleLoader(*targetMain, ownerMod);
         }
         catch (const std::exception& e)
         {
             RC::Output::send<RC::LogLevel::Error>(
-                    STR("[ModManagerCore] Failed to inject ModMenu into Lua mod '{}': {}\n"),
+                    STR("[ModManagerCore] Failed to install ModManagerCore Lua module for '{}': {}\n"),
                     Utf8::ToWide(ownerMod),
                     Utf8::ToWide(e.what()));
         }
@@ -285,14 +353,19 @@ end
         m_luaMods.erase(ownerMod);
     }
 
-    auto LuaBridge::RegisterBridgeFunctions(const RC::LuaMadeSimple::Lua& lua, const std::string& ownerMod) -> void
+    auto LuaBridge::InstallModuleLoader(const RC::LuaMadeSimple::Lua& lua, const std::string& ownerMod) -> void
     {
-        lua.register_function("__ModMenu_NativeRegister", &LuaBridge::BridgeRegisterJson);
-        lua.register_function("__ModMenu_NativeUnregister", &LuaBridge::BridgeUnregister);
-        lua.register_function("__ModMenu_NativeGet", &LuaBridge::BridgeGet);
-        lua.register_function("__ModMenu_NativeSet", &LuaBridge::BridgeSet);
-        lua.register_function("__ModMenu_NativeSetInfo", &LuaBridge::BridgeSetInfo);
-        lua.register_function("__ModMenu_NativeSetEnabled", &LuaBridge::BridgeSetEnabled);
+        lua.register_function("__ModCore_NativeRegister", &LuaBridge::BridgeRegisterJson);
+        lua.register_function("__ModCore_NativeUnregister", &LuaBridge::BridgeUnregister);
+        lua.register_function("__ModCore_NativeGet", &LuaBridge::BridgeGet);
+        lua.register_function("__ModCore_NativeSet", &LuaBridge::BridgeSet);
+        lua.register_function("__ModCore_NativeSetInfo", &LuaBridge::BridgeSetInfo);
+        lua.register_function("__ModCore_NativeSetEnabled", &LuaBridge::BridgeSetEnabled);
+        lua.register_function("__ModCore_NativeReset", &LuaBridge::BridgeReset);
+        lua.register_function("__ModCore_NativeResetAll", &LuaBridge::BridgeResetAll);
+        lua.register_function("__ModCore_NativeUiToast", &LuaBridge::BridgeUiToast);
+        lua.register_function("__ModCore_NativeUiItemAcquired", &LuaBridge::BridgeUiItemAcquired);
+        lua.register_function("__ModCore_NativeUiDialog", &LuaBridge::BridgeUiDialog);
 
         const std::string escapedOwner = EscapeLuaString(ownerMod);
         std::string script{};
@@ -394,6 +467,7 @@ end
                     }
                     SectionDef sec{};
                     sec.title = jSec.value("title", def.title);
+                    sec.collapsed = jSec.value("collapsed", false);
 
                     if (jSec.contains("items") && jSec["items"].is_array())
                     {
@@ -460,6 +534,7 @@ end
                                 item.minValue = jItem.value("min", 0.0);
                                 item.maxValue = jItem.value("max", 100.0);
                                 item.step = jItem.value("step", 1.0);
+                                item.suffix = jItem.value("suffix", std::string{});
                                 const bool stepIsInt = std::abs(item.step - std::round(item.step)) < 1e-6;
                                 const bool boundsAreInt =
                                         std::abs(item.minValue - std::round(item.minValue)) < 1e-6 &&
@@ -611,6 +686,109 @@ end
         return 1;
     }
 
+    auto LuaBridge::BridgeReset(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        if (lua.get_stack_size() < 1 || !lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string modId(lua.get_string(1));
+        const bool trigger = (lua.get_stack_size() >= 1 && lua.is_bool(1)) ? lua.get_bool(1) : true;
+        lua.set_bool(ConfigStore::Instance().ResetMod(modId, trigger));
+        return 1;
+    }
+
+    auto LuaBridge::BridgeResetAll(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        const bool trigger = (lua.get_stack_size() >= 1 && lua.is_bool(1)) ? lua.get_bool(1) : true;
+        lua.set_bool(ConfigStore::Instance().ResetAll(trigger));
+        return 1;
+    }
+
+    auto LuaBridge::BridgeUiToast(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        if (lua.get_stack_size() < 1 || !lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string text(lua.get_string(1));
+        int32_t colorIndex = 0;
+        if (lua.get_stack_size() >= 1 && lua.is_number(1))
+        {
+            colorIndex = static_cast<int32_t>(lua.get_integer(1));
+        }
+        ShowToast(text, colorIndex);
+        lua.set_bool(true);
+        return 1;
+    }
+
+    auto LuaBridge::BridgeUiItemAcquired(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        if (lua.get_stack_size() < 1 || !lua.is_number(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const int32_t itemDefId = static_cast<int32_t>(lua.get_integer(1));
+        int32_t count = 1;
+        if (lua.get_stack_size() >= 1 && lua.is_number(1))
+        {
+            count = static_cast<int32_t>(lua.get_integer(1));
+        }
+        ShowItemAcquired(itemDefId, count);
+        lua.set_bool(true);
+        return 1;
+    }
+
+    auto LuaBridge::BridgeUiDialog(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        if (lua.get_stack_size() < 2 || !lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string ownerMod(lua.get_string(1));
+        if (!lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string jsonStr(lua.get_string(1));
+
+        try
+        {
+            const json root = json::parse(jsonStr);
+            if (!root.is_object())
+            {
+                lua.set_bool(false);
+                return 1;
+            }
+            ConfirmOptions opts{};
+            opts.title = root.value("title", std::string{"提示"});
+            opts.message = root.value("message", std::string{});
+            opts.confirmText = root.value("confirmText", std::string{"确定"});
+            opts.cancelText = root.value("cancelText", std::string{"取消"});
+            opts.showCancel = root.value("showCancel", true);
+            opts.luaOwnerMod = ownerMod;
+            opts.luaConfirmRef = root.value("confirmCallbackId", -1);
+            opts.luaCancelRef = root.value("cancelCallbackId", -1);
+            ShowConfirm(std::move(opts));
+            lua.set_bool(true);
+            return 1;
+        }
+        catch (const std::exception& e)
+        {
+            RC::Output::send<RC::LogLevel::Error>(
+                    STR("[ModManagerCore] Dialog JSON parse error from '{}': {}\n"),
+                    Utf8::ToWide(ownerMod),
+                    Utf8::ToWide(e.what()));
+            lua.set_bool(false);
+            return 1;
+        }
+    }
+
     auto LuaBridge::DispatchLuaCallback(const PendingCallback& cb) -> void
     {
         if (cb.luaCallbackRef <= 0 || cb.luaOwnerMod.empty())
@@ -636,7 +814,7 @@ end
 
         try
         {
-            targetLua->prepare_function_call("__ModMenu_InvokeCallback");
+            targetLua->prepare_function_call("__ModCore_InvokeCallback");
             targetLua->set_integer(cb.luaCallbackRef);
             targetLua->set_bool(cb.isClick);
             PushSettingValue(*targetLua, cb.value);

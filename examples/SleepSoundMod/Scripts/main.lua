@@ -1,6 +1,10 @@
 -- Plays a custom rooster sound effect while sleeping and resumes scene BGM afterwards.
 
 local UEHelpers = require("UEHelpers")
+local okCore, ModCore = pcall(require, "ModManagerCore")
+if not okCore then
+    ModCore = nil
+end
 
 local MOD_ID = "SleepSoundMod"
 local MOD_TITLE = "睡眠音效"
@@ -103,11 +107,11 @@ local function waitForPlayerController(callback)
 end
 
 local function registerMenu()
-    if not ModMenu then
+    if not ModCore then
         return
     end
 
-    ModMenu.Register({
+    ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
         order = MENU_ORDER,
@@ -122,16 +126,17 @@ local function registerMenu()
                         default = config.enabled,
                         onChange = function(val)
                             config.enabled = val == true
-                            ModMenu.SetEnabled(MOD_ID, "volume", config.enabled)
+                            ModCore.Menu.SetEnabled(MOD_ID, "volume", config.enabled)
                         end,
                     },
                     {
                         type = "slider",
                         key = "volume",
-                        label = "音效音量（%）",
+                        label = "音效音量",
                         min = 0,
                         max = 100,
                         step = 5,
+                        suffix = "%",
                         default = 20,
                         onChange = function(val)
                             config.volume = (tonumber(val) or 20) / 100.0
@@ -142,9 +147,9 @@ local function registerMenu()
         },
     })
 
-    config.enabled = ModMenu.Get(MOD_ID, "enabled") ~= false
-    config.volume = (tonumber(ModMenu.Get(MOD_ID, "volume")) or 20) / 100.0
-    ModMenu.SetEnabled(MOD_ID, "volume", config.enabled)
+    config.enabled = ModCore.Menu.Get(MOD_ID, "enabled") ~= false
+    config.volume = (tonumber(ModCore.Menu.Get(MOD_ID, "volume")) or 20) / 100.0
+    ModCore.Menu.SetEnabled(MOD_ID, "volume", config.enabled)
 end
 
 local function start()

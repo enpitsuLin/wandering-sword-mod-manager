@@ -1,6 +1,11 @@
 -- Auto fishing: casts automatically when ready, reels in when ZhongYu becomes true,
 -- and pauses auto-cast when the player lacks stamina.
 
+local okCore, ModCore = pcall(require, "ModManagerCore")
+if not okCore then
+    ModCore = nil
+end
+
 local MOD_ID = "AutoFishingMod"
 local MOD_TITLE = "自动钓鱼"
 local MENU_ORDER = 10
@@ -463,11 +468,11 @@ local function pollTick()
 end
 
 local function registerMenu()
-    if not ModMenu then
+    if not ModCore then
         return
     end
 
-    ModMenu.Register({
+    ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
         order = MENU_ORDER,
@@ -486,8 +491,8 @@ local function registerMenu()
                                 state.castTicket = state.castTicket + 1
                                 state.castPending = false
                             end
-                            ModMenu.SetEnabled(MOD_ID, "auto_cast", config.enabled)
-                            ModMenu.SetEnabled(MOD_ID, "cast_delay_ms", config.enabled)
+                            ModCore.Menu.SetEnabled(MOD_ID, "auto_cast", config.enabled)
+                            ModCore.Menu.SetEnabled(MOD_ID, "cast_delay_ms", config.enabled)
                         end,
                     },
                     {
@@ -506,10 +511,11 @@ local function registerMenu()
                     {
                         type = "slider",
                         key = "cast_delay_ms",
-                        label = "甩竿延迟（毫秒）",
+                        label = "甩竿延迟",
                         min = 100,
                         max = 2000,
                         step = 100,
+                        suffix = "ms",
                         default = config.castDelayMs,
                         onChange = function(val)
                             config.castDelayMs = tonumber(val) or 500
@@ -520,11 +526,11 @@ local function registerMenu()
         },
     })
 
-    config.enabled = ModMenu.Get(MOD_ID, "enabled") ~= false
-    config.autoCast = ModMenu.Get(MOD_ID, "auto_cast") ~= false
-    config.castDelayMs = tonumber(ModMenu.Get(MOD_ID, "cast_delay_ms")) or 500
-    ModMenu.SetEnabled(MOD_ID, "auto_cast", config.enabled)
-    ModMenu.SetEnabled(MOD_ID, "cast_delay_ms", config.enabled)
+    config.enabled = ModCore.Menu.Get(MOD_ID, "enabled") ~= false
+    config.autoCast = ModCore.Menu.Get(MOD_ID, "auto_cast") ~= false
+    config.castDelayMs = tonumber(ModCore.Menu.Get(MOD_ID, "cast_delay_ms")) or 500
+    ModCore.Menu.SetEnabled(MOD_ID, "auto_cast", config.enabled)
+    ModCore.Menu.SetEnabled(MOD_ID, "cast_delay_ms", config.enabled)
 end
 
 local function start()

@@ -2,6 +2,10 @@
 -- and updates both the loot summary popup and side item notifications.
 
 local UEHelpers = require("UEHelpers")
+local okCore, ModCore = pcall(require, "ModManagerCore")
+if not okCore then
+    ModCore = nil
+end
 
 local MOD_ID = "CompareFullLootMod"
 local MOD_TITLE = "切磋全掉落"
@@ -137,6 +141,13 @@ local function showItemPopups(entries)
         return
     end
 
+    if ModCore then
+        for _, entry in ipairs(entries) do
+            ModCore.UI.ItemAcquired(entry.ItemDefId, entry.Num or 1)
+        end
+        return
+    end
+
     local popupVM = FindFirstOf("JHNeoUICommonPopupMsgVM")
     if not isValid(popupVM) then
         log("JHNeoUICommonPopupMsgVM not found, skipping side popups")
@@ -238,11 +249,11 @@ local function waitForPlayerController(callback)
 end
 
 local function registerMenu()
-    if not ModMenu then
+    if not ModCore then
         return
     end
 
-    ModMenu.Register({
+    ModCore.Menu.Register({
         id = MOD_ID,
         title = MOD_TITLE,
         order = MENU_ORDER,
@@ -257,7 +268,7 @@ local function registerMenu()
                         default = config.enabled,
                         onChange = function(val)
                             config.enabled = val == true
-                            ModMenu.SetEnabled(MOD_ID, "show_popup", config.enabled)
+                            ModCore.Menu.SetEnabled(MOD_ID, "show_popup", config.enabled)
                         end,
                     },
                     {
@@ -274,9 +285,9 @@ local function registerMenu()
         },
     })
 
-    config.enabled = ModMenu.Get(MOD_ID, "enabled") ~= false
-    config.showPopup = ModMenu.Get(MOD_ID, "show_popup") ~= false
-    ModMenu.SetEnabled(MOD_ID, "show_popup", config.enabled)
+    config.enabled = ModCore.Menu.Get(MOD_ID, "enabled") ~= false
+    config.showPopup = ModCore.Menu.Get(MOD_ID, "show_popup") ~= false
+    ModCore.Menu.SetEnabled(MOD_ID, "show_popup", config.enabled)
 end
 
 local function start()

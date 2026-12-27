@@ -40,7 +40,7 @@ namespace ModManagerCore
 
         LuaBridge() = default;
 
-        static auto RegisterBridgeFunctions(const RC::LuaMadeSimple::Lua& lua, const std::string& ownerMod) -> void;
+        static auto InstallModuleLoader(const RC::LuaMadeSimple::Lua& lua, const std::string& ownerMod) -> void;
 
         static auto BridgeRegisterJson(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeUnregister(const RC::LuaMadeSimple::Lua& lua) -> int;
@@ -48,6 +48,11 @@ namespace ModManagerCore
         static auto BridgeSet(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeSetInfo(const RC::LuaMadeSimple::Lua& lua) -> int;
         static auto BridgeSetEnabled(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeReset(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeResetAll(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeUiToast(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeUiItemAcquired(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeUiDialog(const RC::LuaMadeSimple::Lua& lua) -> int;
 
         static auto PushSettingValue(const RC::LuaMadeSimple::Lua& lua, const SettingValue& val) -> void;
         static auto ReadSettingValue(const RC::LuaMadeSimple::Lua& lua) -> SettingValue;

@@ -43,6 +43,7 @@ namespace ModManagerCore
         double maxValue{100.0};
         double step{1.0};
         bool integerOnly{true};
+        std::string suffix{};
 
         // Initial default & runtime state
         SettingValue defaultValue{};
@@ -62,7 +63,22 @@ namespace ModManagerCore
     struct SectionDef
     {
         std::string title{};
+        bool collapsed{false};
         std::vector<ItemDef> items{};
+    };
+
+    struct ConfirmOptions
+    {
+        std::string title{};
+        std::string message{};
+        std::string confirmText{"确定"};
+        std::string cancelText{"取消"};
+        bool showCancel{true};
+        std::function<void()> onConfirm{};
+        std::function<void()> onCancel{};
+        std::string luaOwnerMod{};
+        int luaConfirmRef{-1};
+        int luaCancelRef{-1};
     };
 
     struct ModDef
@@ -83,4 +99,12 @@ namespace ModManagerCore
     MODMANAGERCORE_API auto SetValue(const std::string& modId, const std::string& key, const SettingValue& value, bool triggerCallback = false) -> bool;
     MODMANAGERCORE_API auto SetInfo(const std::string& modId, const std::string& key, const std::string& text) -> bool;
     MODMANAGERCORE_API auto SetEnabled(const std::string& modId, const std::string& key, bool enabled) -> bool;
+    MODMANAGERCORE_API auto ResetMod(const std::string& modId, bool triggerCallbacks = true) -> bool;
+    MODMANAGERCORE_API auto ResetAll(bool triggerCallbacks = true) -> bool;
+
+    // Native UI API (thread-safe, executed on the GameThread)
+    MODMANAGERCORE_API auto ShowToast(const std::string& text, int32_t colorIndex = 0) -> void;
+    MODMANAGERCORE_API auto ShowItemAcquired(int32_t itemDefId, int32_t count = 1) -> void;
+    MODMANAGERCORE_API auto ShowAlert(const std::string& title, const std::string& message, std::function<void()> onClose = {}) -> void;
+    MODMANAGERCORE_API auto ShowConfirm(ConfirmOptions options) -> void;
 } // namespace ModManagerCore

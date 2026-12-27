@@ -25,6 +25,7 @@ namespace ModManagerCore
     struct RuntimeSectionState
     {
         std::string title{};
+        bool collapsed{false};
         std::vector<RuntimeItemState> items{};
     };
 
@@ -49,6 +50,22 @@ namespace ModManagerCore
         int luaCallbackRef{-2};
     };
 
+    enum class UiCommandType : uint8_t
+    {
+        Toast,
+        ItemAcquired,
+        Dialog,
+    };
+
+    struct UiCommand
+    {
+        UiCommandType type{UiCommandType::Toast};
+        std::string text{};
+        int32_t intArg1{0};
+        int32_t intArg2{1};
+        ConfirmOptions dialog{};
+    };
+
     class ConfigStore
     {
       public:
@@ -69,6 +86,12 @@ namespace ModManagerCore
         auto SetEnabled(const std::string& modId, const std::string& key, bool enabled) -> bool;
         auto TriggerButtonClick(const std::string& modId, const std::string& key) -> bool;
         auto TriggerKeybindPress(const std::string& modId, const std::string& key) -> bool;
+        auto ResetMod(const std::string& modId, bool triggerCallbacks = true) -> bool;
+        auto ResetAll(bool triggerCallbacks = true) -> bool;
+
+        auto EnqueueUiCommand(UiCommand cmd) -> void;
+        auto EnqueueCallback(PendingCallback cb) -> void;
+        auto DrainUiCommands() -> std::vector<UiCommand>;
 
         auto GetSnapshot() const -> std::vector<RuntimeModState>;
         auto DrainPendingCallbacks() -> std::vector<PendingCallback>;
@@ -94,6 +117,7 @@ namespace ModManagerCore
         std::filesystem::path m_baseDir{};
         std::unordered_map<std::string, RuntimeModState> m_mods{};
         std::vector<PendingCallback> m_pendingCallbacks{};
+        std::vector<UiCommand> m_pendingUiCommands{};
         std::atomic<uint64_t> m_structureVersion{1};
         std::atomic<uint64_t> m_valueVersion{1};
     };

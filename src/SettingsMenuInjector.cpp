@@ -56,6 +56,10 @@ namespace ModManagerCore
                 L"/Game/JH/JHNeoUI/Modules/Config2/input_mapping/BPVE_InputMappingItem2",
                 L"/Game/JH/JHNeoUI/Modules/Config2/input_mapping/BPVE_InputMappingItem2.BPVE_InputMappingItem2_C",
         };
+        constexpr WidgetAsset ASSET_ALERT_SIMPLE{
+                L"/Game/JH/JHNeoUI/Modules/Alert/Simple/BPCMP_JHAlert_Simple",
+                L"/Game/JH/JHNeoUI/Modules/Alert/Simple/BPCMP_JHAlert_Simple.BPCMP_JHAlert_Simple_C",
+        };
 
         constexpr std::wstring_view FALLBACK_TAB_ICON_PKG = L"/Game/JH/JHNeoUI/UIAssets/Config/shezhi67_qitashezhiTB";
 
@@ -300,7 +304,10 @@ namespace ModManagerCore
 
     auto SettingsMenuInjector::OnEngineTick() -> void
     {
-        // 1. Dispatch pending Lua/C++ callbacks safely on the GameThread
+        // 1. Dispatch pending Lua/C++ callbacks & UI commands safely on the GameThread
+        ProcessUiCommands();
+        PollActiveDialog();
+
         auto callbacks = ConfigStore::Instance().DrainPendingCallbacks();
         for (const auto& cb : callbacks)
         {
@@ -379,8 +386,8 @@ namespace ModManagerCore
         }
 
         // 4. Keybind capture & global hotkey dispatch
-        PollKeybindCapture(anyModTabActive);
-        PollGlobalHotkeys(anyConfigVisible);
+        PollKeybindCapture(anyModTabActive && !m_hasActiveDialog);
+        PollGlobalHotkeys(anyConfigVisible || m_hasActiveDialog);
     }
 
     auto SettingsMenuInjector::ReconcileTabFocusState(InjectedViewState& state, UObject* configView) -> void
@@ -520,6 +527,10 @@ namespace ModManagerCore
         {
             UMG::CallUpdateActiveStatus(visualTab, isActive);
         }
+        if (UObject* modRevert = UMG::ResolveWeak(state.modRevertBtn))
+        {
+            UMG::SetVisibility(modRevert, isActive ? UMG::VIS_VISIBLE : UMG::VIS_COLLAPSED);
+        }
     }
 
     auto SettingsMenuInjector::ActivateModTab(InjectedViewState& state, UObject* configView, const wchar_t* reason) -> void
@@ -560,6 +571,10 @@ namespace ModManagerCore
         if (UObject* revertBtn = UMG::GetObjectProp(configView, L"Btn_Revert2"))
         {
             UMG::SetVisibility(revertBtn, UMG::VIS_COLLAPSED);
+        }
+        if (UObject* modRevert = UMG::ResolveWeak(state.modRevertBtn))
+        {
+            UMG::SetVisibility(modRevert, UMG::VIS_VISIBLE);
         }
 
         RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Activated MOD tab ({})\n"), reason ? reason : L"unknown");
@@ -810,6 +825,60 @@ namespace ModManagerCore
         state.modPageRoot = UMG::MakeWeak(modPage);
         UMG::AddChild(switcher, modPage);
 
+        // 3b. Clone a dedicated "重置" button at Btn_Revert2's exact slot (shown only when MOD tab is active)
+        if (UObject* origRevert = UMG::GetObjectProp(configView, L"Btn_Revert2"))
+        {
+            UObject* origSlot = UMG::GetObjectProp(origRevert, L"Slot");
+            UObject* parentCanvas = origSlot ? UMG::GetObjectProp(origSlot, L"Parent") : nullptr;
+            if (origSlot && parentCanvas)
+            {
+                if (UObject* modRevert = CreateAssetWidget(ASSET_BTN_T1, playerController))
+                {
+                    if (UObject* gpLayer = UMG::GetObjectProp(modRevert, L"BTN_1BTN1TXT"))
+                    {
+                        UMG::SetVisibility(gpLayer, UMG::VIS_COLLAPSED);
+                        UMG::ClearMulticastDelegate(gpLayer, L"OnBtnClicked");
+                    }
+                    if (UObject* gpActive = UMG::GetObjectProp(modRevert, L"JHGPCBtn_ActiveBG"))
+                    {
+                        UMG::SetVisibility(gpActive, UMG::VIS_COLLAPSED);
+                    }
+                    UMG::CallSetEnableButton(modRevert, true);
+                    UMG::CallUpdateTitle(modRevert, L"重置");
+
+                    if (UObject* innerBtn = GetInnerButton(modRevert))
+                    {
+                        BindButtonProxy(
+                                innerBtn,
+                                L"OnClicked",
+                                configView,
+                                state.tabProxyObjects,
+                                []() {
+                                    ConfirmOptions opts{};
+                                    opts.title = "重置 MOD 设置";
+                                    opts.message = "确定要将所有 MOD 的配置恢复为默认值吗？";
+                                    opts.confirmText = "确定";
+                                    opts.cancelText = "取消";
+                                    opts.showCancel = true;
+                                    opts.onConfirm = []() {
+                                        ConfigStore::Instance().ResetAll(true);
+                                        ShowToast("已恢复全部 MOD 默认配置", 0);
+                                    };
+                                    ShowConfirm(std::move(opts));
+                                },
+                                true);
+                    }
+
+                    if (UObject* newSlot = UMG::AddChildToCanvas(parentCanvas, modRevert))
+                    {
+                        UMG::CopyCanvasSlotLayout(origSlot, newSlot);
+                    }
+                    UMG::SetVisibility(modRevert, UMG::VIS_COLLAPSED);
+                    state.modRevertBtn = UMG::MakeWeak(modRevert);
+                }
+            }
+        }
+
         // 4. Populate current registered mods
         RebuildModPage(state, configView, playerController);
 
@@ -819,20 +888,22 @@ namespace ModManagerCore
 
     auto SettingsMenuInjector::FormatSliderValue(const ItemDef& def, double value) -> std::wstring
     {
-        if (def.integerOnly)
+        std::wstring text = def.integerOnly ? std::to_wstring(static_cast<int64_t>(std::llround(value))) : std::format(L"{:.2f}", value);
+        if (!def.suffix.empty())
         {
-            return std::to_wstring(static_cast<int64_t>(std::llround(value)));
+            text.append(Utf8::ToWide(def.suffix));
         }
-        return std::format(L"{:.2f}", value);
+        return text;
     }
 
     auto SettingsMenuInjector::FormatSliderValue(const BoundControl& ctrl, double value) -> std::wstring
     {
-        if (ctrl.integerOnly)
+        std::wstring text = ctrl.integerOnly ? std::to_wstring(static_cast<int64_t>(std::llround(value))) : std::format(L"{:.2f}", value);
+        if (!ctrl.suffix.empty())
         {
-            return std::to_wstring(static_cast<int64_t>(std::llround(value)));
+            text.append(Utf8::ToWide(ctrl.suffix));
         }
-        return std::format(L"{:.2f}", value);
+        return text;
     }
 
     auto SettingsMenuInjector::SettingToDouble(const SettingValue& val, double fallback) -> double
@@ -881,7 +952,7 @@ namespace ModManagerCore
         UMG::ClearChildren(pageRoot);
         state.controls.clear();
 
-        auto createSection = [&](const std::wstring& title, float bottomPad) -> UObject* {
+        auto createSection = [&](const std::wstring& title, float bottomPad, bool collapsed) -> UObject* {
             UObject* panel = CreateAssetWidget(ASSET_SECTION_PANEL, playerController);
             if (!panel)
             {
@@ -898,7 +969,8 @@ namespace ModManagerCore
             if (UObject* slotContents = UMG::GetObjectProp(panel, L"SlotContents"); slotContents && innerVBox)
             {
                 UMG::SetNamedSlotContent(slotContents, innerVBox);
-                UMG::SetVisibility(slotContents, UMG::VIS_SELF_HIT_TEST_INVISIBLE);
+                UMG::SetBoolProp(panel, L"IsCollapsed", collapsed);
+                UMG::SetVisibility(slotContents, collapsed ? UMG::VIS_COLLAPSED : UMG::VIS_SELF_HIT_TEST_INVISIBLE);
             }
             return innerVBox;
         };
@@ -909,7 +981,7 @@ namespace ModManagerCore
 
         if (snapshot.empty())
         {
-            if (UObject* emptyVBox = createSection(L"MOD 管理中心", 14.0f))
+            if (UObject* emptyVBox = createSection(L"MOD 管理中心", 14.0f, false))
             {
                 auto addInfo = [&](std::wstring_view k, std::wstring_view v) {
                     if (UObject* row = CreateAssetWidget(ASSET_TWO_TEXT, playerController))
@@ -925,7 +997,7 @@ namespace ModManagerCore
                     }
                 };
                 addInfo(L"运行状态：", L"ModManagerCore C++ 核心已加载，暂无已注册的 MOD 配置项");
-                addInfo(L"接入方式：", L"在 Lua Mod 中调用 ModMenu.Register({ id = ..., sections = ... }) 即可自动显示在此页面");
+                addInfo(L"接入方式：", L"在 Lua Mod 中 require(\"ModManagerCore\") 并调用 Menu.Register(...) 即可显示");
             }
             return;
         }
@@ -935,7 +1007,7 @@ namespace ModManagerCore
             for (const auto& sec : mod.sections)
             {
                 const std::wstring secTitle = Utf8::ToWide(sec.title.empty() ? mod.title : sec.title);
-                UObject* secVBox = createSection(secTitle, 14.0f);
+                UObject* secVBox = createSection(secTitle, 14.0f, sec.collapsed);
                 if (!secVBox)
                 {
                     continue;
@@ -1038,17 +1110,20 @@ namespace ModManagerCore
                         const double curVal = std::clamp(SettingToDouble(itemState.value, lo), lo, hi);
                         const float norm = static_cast<float>((curVal - lo) / span);
 
-                        // Give extra right-side room when values have 3+ digits (e.g. 500, 2000, 1.50).
-                        const bool wideValue = !def.integerOnly || std::abs(hi) >= 100.0 || std::abs(lo) >= 100.0;
+                        // Give extra right-side room when values have 3+ digits or a unit suffix (e.g. 500ms, 20%).
+                        const bool extraWide = !def.suffix.empty() && (std::abs(hi) >= 100.0 || !def.integerOnly);
+                        const bool wideValue = !def.suffix.empty() || !def.integerOnly || std::abs(hi) >= 100.0 || std::abs(lo) >= 100.0;
                         if (wideValue)
                         {
+                            const float plusLeft = extraWide ? -98.0f : -80.0f;
+                            const float sliderRight = extraWide ? 124.0f : 105.0f;
                             if (UObject* plusSlot = btnPlus ? UMG::GetObjectProp(btnPlus, L"Slot") : nullptr)
                             {
-                                UMG::SetCanvasSlotPosition(plusSlot, -80.0f, 0.0f);
+                                UMG::SetCanvasSlotPosition(plusSlot, plusLeft, 0.0f);
                             }
                             if (UObject* sliderSlot = slider ? UMG::GetObjectProp(slider, L"Slot") : nullptr)
                             {
-                                UMG::SetCanvasSlotRightOffset(sliderSlot, 105.0f);
+                                UMG::SetCanvasSlotRightOffset(sliderSlot, sliderRight);
                             }
                         }
 
@@ -1110,6 +1185,7 @@ namespace ModManagerCore
                         ctrl.maxValue = hi;
                         ctrl.step = def.step;
                         ctrl.integerOnly = def.integerOnly;
+                        ctrl.suffix = def.suffix;
                         ctrl.lastSliderNorm = norm;
                         state.controls.push_back(std::move(ctrl));
                     }
@@ -1742,5 +1818,211 @@ namespace ModManagerCore
             }
         }
         m_prevVkDown = nextVkDown;
+    }
+
+    auto SettingsMenuInjector::ProcessUiCommands() -> void
+    {
+        auto commands = ConfigStore::Instance().DrainUiCommands();
+        for (auto& cmd : commands)
+        {
+            if (cmd.type == UiCommandType::Toast)
+            {
+                UMG::ShowNativeToast(Utf8::ToWide(cmd.text), cmd.intArg1);
+            }
+            else if (cmd.type == UiCommandType::ItemAcquired)
+            {
+                UMG::ShowNativeItemAcquired(cmd.intArg1, cmd.intArg2);
+            }
+            else if (cmd.type == UiCommandType::Dialog)
+            {
+                OpenDialog(std::move(cmd.dialog));
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::OpenDialog(ConfirmOptions options) -> void
+    {
+        if (m_hasActiveDialog)
+        {
+            CloseActiveDialog(false);
+        }
+
+        UObject* pc = UMG::GetPlayerController();
+        if (!pc)
+        {
+            return;
+        }
+
+        UObject* dialog = CreateAssetWidget(ASSET_ALERT_SIMPLE, pc);
+        if (!dialog)
+        {
+            RC::Output::send<RC::LogLevel::Warning>(STR("[ModManagerCore] Failed to create BPCMP_JHAlert_Simple dialog\n"));
+            return;
+        }
+
+        // Disable original gamepad overlay & unbound delegates so clicks never hit null VM
+        for (const auto name : {L"CT_GP_Btn1", L"CT_GP_Btn2", L"GamepadBtns", L"AlertBTN_GamepadTip", L"CT_GAA"})
+        {
+            if (UObject* obj = UMG::GetObjectProp(dialog, name))
+            {
+                UMG::SetVisibility(obj, UMG::VIS_COLLAPSED);
+            }
+        }
+
+        if (UObject* titleTxt = UMG::GetObjectProp(dialog, L"TXT_Title"))
+        {
+            UMG::SetVisibility(titleTxt, UMG::VIS_HIT_TEST_INVISIBLE);
+            UMG::SetTextBlockText(titleTxt, Utf8::ToWide(options.title));
+        }
+        if (UObject* descTxt = UMG::GetObjectProp(dialog, L"TXT_Desc"))
+        {
+            UMG::SetVisibility(descTxt, UMG::VIS_HIT_TEST_INVISIBLE);
+            UMG::SetTextBlockText(descTxt, Utf8::ToWide(options.message));
+        }
+
+        ActiveDialogState dlgState{};
+        dlgState.dialogWidget = UMG::MakeWeak(dialog);
+        dlgState.options = std::move(options);
+
+        // Configure Confirm button (BTN_1)
+        if (UObject* btn1 = UMG::GetObjectProp(dialog, L"BTN_1"))
+        {
+            UMG::SetVisibility(btn1, UMG::VIS_VISIBLE);
+            UMG::CallUpdateTitle(btn1, Utf8::ToWide(dlgState.options.confirmText));
+            if (UObject* inner = GetInnerButton(btn1))
+            {
+                BindButtonProxy(
+                        inner,
+                        L"OnClicked",
+                        dialog,
+                        dlgState.proxyObjects,
+                        [this]() { CloseActiveDialog(true); },
+                        true);
+            }
+        }
+
+        // Configure Cancel button (BTN_2)
+        if (UObject* btn2 = UMG::GetObjectProp(dialog, L"BTN_2"))
+        {
+            if (dlgState.options.showCancel)
+            {
+                UMG::SetVisibility(btn2, UMG::VIS_VISIBLE);
+                UMG::CallUpdateTitle(btn2, Utf8::ToWide(dlgState.options.cancelText));
+                if (UObject* inner = GetInnerButton(btn2))
+                {
+                    BindButtonProxy(
+                            inner,
+                            L"OnClicked",
+                            dialog,
+                            dlgState.proxyObjects,
+                            [this]() { CloseActiveDialog(false); },
+                            true);
+                }
+            }
+            else
+            {
+                UMG::SetVisibility(btn2, UMG::VIS_COLLAPSED);
+            }
+        }
+
+        // Preserve mouse cursor state cleanly when invoked from either Settings UI or gameplay
+        const bool cursorAlreadyShown = UMG::GetShowMouseCursor(pc);
+        dlgState.restoreCursorOnClose = !cursorAlreadyShown;
+        if (!cursorAlreadyShown)
+        {
+            UMG::SetShowMouseCursor(pc, true);
+            UMG::SetInputModeGameAndUI(pc, dialog);
+        }
+
+        UMG::AddToViewport(dialog, 200);
+        m_activeDialog = std::move(dlgState);
+        m_hasActiveDialog = true;
+        m_prevDialogEscDown = Keybinds::IsVkDown(VK_ESCAPE);
+    }
+
+    auto SettingsMenuInjector::CloseActiveDialog(bool confirmed) -> void
+    {
+        if (!m_hasActiveDialog)
+        {
+            return;
+        }
+
+        ActiveDialogState dlgState = std::move(m_activeDialog);
+        m_activeDialog = ActiveDialogState{};
+        m_hasActiveDialog = false;
+
+        ClearProxyBucket(dlgState.proxyObjects);
+
+        if (UObject* dialog = UMG::ResolveWeak(dlgState.dialogWidget))
+        {
+            UMG::RemoveFromParent(dialog);
+        }
+
+        if (dlgState.restoreCursorOnClose)
+        {
+            if (UObject* pc = UMG::GetPlayerController())
+            {
+                UMG::SetShowMouseCursor(pc, false);
+                UMG::SetInputModeGameOnly(pc);
+            }
+        }
+
+        m_hotkeyCooldownUntilTick = GetTickCount64() + 250;
+
+        if (confirmed)
+        {
+            if (dlgState.options.onConfirm)
+            {
+                dlgState.options.onConfirm();
+            }
+            if (dlgState.options.luaConfirmRef > 0)
+            {
+                PendingCallback cb{};
+                cb.modId = dlgState.options.luaOwnerMod;
+                cb.key = "confirm";
+                cb.isClick = true;
+                cb.luaOwnerMod = dlgState.options.luaOwnerMod;
+                cb.luaCallbackRef = dlgState.options.luaConfirmRef;
+                ConfigStore::Instance().EnqueueCallback(std::move(cb));
+            }
+        }
+        else
+        {
+            if (dlgState.options.onCancel)
+            {
+                dlgState.options.onCancel();
+            }
+            if (dlgState.options.luaCancelRef > 0)
+            {
+                PendingCallback cb{};
+                cb.modId = dlgState.options.luaOwnerMod;
+                cb.key = "cancel";
+                cb.isClick = true;
+                cb.luaOwnerMod = dlgState.options.luaOwnerMod;
+                cb.luaCallbackRef = dlgState.options.luaCancelRef;
+                ConfigStore::Instance().EnqueueCallback(std::move(cb));
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::PollActiveDialog() -> void
+    {
+        if (!m_hasActiveDialog)
+        {
+            return;
+        }
+        if (!UMG::ResolveWeak(m_activeDialog.dialogWidget))
+        {
+            CloseActiveDialog(false);
+            return;
+        }
+
+        const bool escDown = Keybinds::IsGameWindowForeground() && Keybinds::IsVkDown(VK_ESCAPE);
+        const bool escEdge = escDown && !m_prevDialogEscDown;
+        m_prevDialogEscDown = escDown;
+        if (escEdge)
+        {
+            CloseActiveDialog(false);
+        }
     }
 } // namespace ModManagerCore
