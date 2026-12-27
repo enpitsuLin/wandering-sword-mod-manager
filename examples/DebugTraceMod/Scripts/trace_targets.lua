@@ -1,20 +1,8 @@
-local UEHelpers = require("UEHelpers")
+-- Target UFunction list and high-frequency exclusion list for DebugTraceMod.
 
-local MOD_NAME = "YuDebugTraceMod"
-local RETRY_INTERVAL_MS = 1000
+local M = {}
 
--- Trace 开关
-local enableTraceFunction = false
-local traceHooksInstalled = false
-
--- 找到这个类表示可以注入了
-local mNPCFuncLib
-
-local function log(message)
-    print(string.format("[YuMod] [%s] %s\n", MOD_NAME, tostring(message)))
-end
-
-local hook_functions = {
+M.functions = {
     "/Script/JH.AbilityRange:GetTargetsByLocation",
     "/Script/JH.AbilityRange:GetTargets",
     "/Script/JH.AbilityRange:GetGridManager",
@@ -2175,7 +2163,7 @@ local hook_functions = {
     "/Script/JH.VisibleComponent:ApplySceneNPCSettings"
 }
 
-local exclude = {
+M.exclude = {
     "/Script/JH.JHNeoUIMicroPopupMsgVM:UpdateTick",
     "/Script/JH.QuestFuncLib:GetQuestStep",
     "/Script/JH.NPCManager:GetNextWalkGoal",
@@ -2204,105 +2192,4 @@ local exclude = {
     --"/Script/JH.FightMapLoadingWidget:HandleShowSceneMapAnimalEnd"
 }
 
-local function register_all_class_functions()
-    if enableTraceFunction and not traceHooksInstalled then
-        traceHooksInstalled = true
-        local hookCount = 0
-        local skipCount = 0
-
-        -- 将排除列表转换为键值对映射，实现极速查找
-        local exclude_map = {}
-        if exclude then
-            for _, path in ipairs(exclude) do
-                exclude_map[path] = true
-            end
-        end
-
-        for _, funcName in ipairs(hook_functions) do
-            if funcName and funcName ~= "" then
-                -- 核心判断：如果命中排除列表，直接跳过并计数
-                if exclude_map[funcName] then
-                    skipCount = skipCount + 1
-                else
-                    local status, err = pcall(function()
-                        RegisterHook(funcName, function()
-                            if enableTraceFunction then
-                                log("[Trace Hit] 触发了内部调用: " .. funcName)
-                            end
-                        end)
-                    end)
-
-                    if status then
-                        hookCount = hookCount + 1
-                    else
-                        log("[Warning] 无法 Hook 方法: " .. funcName .. " | 原因: " .. tostring(err))
-                    end
-                end
-            end
-        end
-
-        log(string.format("成功注册并监听了 %d 个子方法，主动过滤了 %d 个高频方法", hookCount, skipCount))
-    end
-end
-
-local function init_mod()
-    mNPCFuncLib = StaticFindObject("/Script/JH.Default__NPCFuncLib")
-
-    if not mNPCFuncLib or not mNPCFuncLib:IsValid() then
-        ExecuteWithDelay(RETRY_INTERVAL_MS * 2, init_mod)
-        return
-    end
-
-    register_all_class_functions()
-end
-
-local function register_mod(init_callback)
-    local ok = pcall(function()
-        return UEHelpers.GetPlayerController()
-    end)
-
-    if ok then
-        init_callback()
-        return
-    end
-
-    local pre_id
-    local post_id
-    pre_id, post_id = RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
-        if pre_id and post_id then
-            UnregisterHook("/Script/Engine.PlayerController:ClientRestart", pre_id, post_id)
-        end
-        ExecuteWithDelay(RETRY_INTERVAL_MS, init_callback)
-    end)
-end
-
-if ModMenu then
-    ModMenu.Register({
-        id = MOD_NAME,
-        title = "调试函数追踪",
-        order = 90,
-        sections = {
-            {
-                title = "调试函数追踪（YuDebugTraceMod）",
-                items = {
-                    {
-                        type = "toggle",
-                        key = "enabled",
-                        label = "启用函数调用追踪（日志量大）",
-                        default = false,
-                        onChange = function(val)
-                            enableTraceFunction = val == true
-                            if enableTraceFunction and mNPCFuncLib and mNPCFuncLib:IsValid() then
-                                register_all_class_functions()
-                            end
-                        end,
-                    },
-                },
-            },
-        },
-    })
-    enableTraceFunction = ModMenu.Get(MOD_NAME, "enabled") == true
-end
-
-register_mod(init_mod)
-log("模组加载成功")
+return M
