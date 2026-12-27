@@ -2,13 +2,17 @@
 #include "Utf8Utils.hpp"
 
 #include <DynamicOutput/DynamicOutput.hpp>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <exception>
 
 namespace ModManagerCore
 {
+    using nlohmann::json;
+
     namespace
     {
         auto ToLowerAscii(std::string s) -> std::string
@@ -17,60 +21,218 @@ namespace ModManagerCore
             return s;
         }
 
-        auto GetOptionalStringField(lua_State* L, int tableIndex, const char* field, const std::string& fallback = {}) -> std::string
+        auto EscapeLuaString(const std::string& raw) -> std::string
         {
-            lua_getfield(L, tableIndex, field);
-            std::string result = fallback;
-            if (lua_isstring(L, -1))
+            std::string out{};
+            out.reserve(raw.size() + 8);
+            for (const char ch : raw)
             {
-                size_t len = 0;
-                const char* str = lua_tolstring(L, -1, &len);
-                if (str)
+                if (ch == '\\' || ch == '"' || ch == '\'')
                 {
-                    result.assign(str, len);
+                    out.push_back('\\');
                 }
+                out.push_back(ch);
             }
-            lua_pop(L, 1);
-            return result;
+            return out;
         }
 
-        auto GetOptionalBoolField(lua_State* L, int tableIndex, const char* field, bool fallback) -> bool
+        auto JsonToSettingValue(const json& j) -> SettingValue
         {
-            lua_getfield(L, tableIndex, field);
-            bool result = fallback;
-            if (lua_isboolean(L, -1))
+            if (j.is_boolean())
             {
-                result = lua_toboolean(L, -1) != 0;
+                return j.get<bool>();
             }
-            lua_pop(L, 1);
-            return result;
+            if (j.is_number_integer())
+            {
+                return j.get<int64_t>();
+            }
+            if (j.is_number_float())
+            {
+                return j.get<double>();
+            }
+            if (j.is_string())
+            {
+                return j.get<std::string>();
+            }
+            return std::monostate{};
         }
 
-        auto GetOptionalNumberField(lua_State* L, int tableIndex, const char* field, double fallback) -> double
-        {
-            lua_getfield(L, tableIndex, field);
-            double result = fallback;
-            if (lua_isnumber(L, -1))
-            {
-                result = static_cast<double>(lua_tonumber(L, -1));
-            }
-            lua_pop(L, 1);
-            return result;
-        }
+        // Executed inside UE4SS.dll's own Lua VM via LuaMadeSimple::Lua::execute_string.
+        // Keeps callbacks in a Lua-local table indexed by integer ID, eliminating raw lua_* cross-DLL calls.
+        constexpr const char* kLuaBootstrapTemplate = R"LUA(
+do
+    local ownerMod = "%s"
+    local nativeRegister = __ModMenu_NativeRegister
+    local nativeUnregister = __ModMenu_NativeUnregister
+    local nativeGet = __ModMenu_NativeGet
+    local nativeSet = __ModMenu_NativeSet
+    local nativeSetInfo = __ModMenu_NativeSetInfo
+    local nativeSetEnabled = __ModMenu_NativeSetEnabled
 
-        auto GetOwnerModFromUpvalue(lua_State* L) -> std::string
-        {
-            if (lua_isstring(L, lua_upvalueindex(1)))
-            {
-                size_t len = 0;
-                const char* str = lua_tolstring(L, lua_upvalueindex(1), &len);
-                if (str)
-                {
-                    return std::string(str, len);
-                }
+    __ModMenu_NativeRegister = nil
+    __ModMenu_NativeUnregister = nil
+    __ModMenu_NativeGet = nil
+    __ModMenu_NativeSet = nil
+    __ModMenu_NativeSetInfo = nil
+    __ModMenu_NativeSetEnabled = nil
+
+    local callbacks = {}
+    local nextCallbackId = 1
+
+    local function escapeJson(s)
+        return (s:gsub('[%z\1-\31\\"]', function(c)
+            if c == '\\' then return '\\\\'
+            elseif c == '"' then return '\\"'
+            elseif c == '\n' then return '\\n'
+            elseif c == '\r' then return '\\r'
+            elseif c == '\t' then return '\\t'
+            else return string.format('\\u%04x', c:byte()) end
+        end))
+    end
+
+    local function isArray(t)
+        local n = 0
+        for k, _ in pairs(t) do
+            if type(k) ~= "number" or k <= 0 or math.floor(k) ~= k then
+                return false
+            end
+            if k > n then n = k end
+        end
+        return n > 0
+    end
+
+    local function encodeJson(v)
+        local tv = type(v)
+        if tv == "nil" then
+            return "null"
+        elseif tv == "boolean" then
+            return v and "true" or "false"
+        elseif tv == "number" then
+            if v ~= v or v == math.huge or v == -math.huge then
+                return "0"
+            end
+            return tostring(v)
+        elseif tv == "string" then
+            return '"' .. escapeJson(v) .. '"'
+        elseif tv == "table" then
+            if isArray(v) then
+                local parts = {}
+                for i = 1, #v do
+                    parts[i] = encodeJson(v[i])
+                end
+                return "[" .. table.concat(parts, ",") .. "]"
+            else
+                local parts = {}
+                for k, val in pairs(v) do
+                    if type(k) == "string" and type(val) ~= "function" and type(val) ~= "userdata" then
+                        parts[#parts + 1] = '"' .. escapeJson(k) .. '":' .. encodeJson(val)
+                    end
+                end
+                return "{" .. table.concat(parts, ",") .. "}"
+            end
+        end
+        return "null"
+    end
+
+    local function registerCallback(fn)
+        if type(fn) ~= "function" then
+            return -1
+        end
+        local id = nextCallbackId
+        nextCallbackId = nextCallbackId + 1
+        callbacks[id] = fn
+        return id
+    end
+
+    function __ModMenu_InvokeCallback(cbId, isClick, value, key)
+        local fn = callbacks[cbId]
+        if not fn then
+            return
+        end
+        local ok, err
+        if isClick then
+            ok, err = pcall(fn, key)
+        else
+            ok, err = pcall(fn, value, key)
+        end
+        if not ok then
+            print(string.format("[ModManagerCore] Lua callback error (%s / %s): %s\n", ownerMod, tostring(key), tostring(err)))
+        end
+    end
+
+    ModMenu = {
+        Version = "1.0.0",
+
+        Register = function(schema)
+            if type(schema) ~= "table" then
+                return false
+            end
+            local payload = {
+                id = type(schema.id) == "string" and schema.id or ownerMod,
+                title = type(schema.title) == "string" and schema.title or nil,
+                order = type(schema.order) == "number" and schema.order or 100,
+                sections = {},
             }
-            return {};
-        }
+            if type(schema.sections) == "table" then
+                for _, sec in ipairs(schema.sections) do
+                    if type(sec) == "table" then
+                        local outSec = {
+                            title = type(sec.title) == "string" and sec.title or payload.title or payload.id,
+                            items = {},
+                        }
+                        if type(sec.items) == "table" then
+                            for _, item in ipairs(sec.items) do
+                                if type(item) == "table" then
+                                    local itemType = type(item.type) == "string" and item.type or "info"
+                                    local cbFn = (itemType:lower() == "button") and item.onClick or item.onChange
+                                    local outItem = {
+                                        type = itemType,
+                                        key = item.key,
+                                        label = item.label,
+                                        value = item.value,
+                                        options = item.options,
+                                        locked = item.locked,
+                                        enabled = item.enabled,
+                                        min = item.min,
+                                        max = item.max,
+                                        step = item.step,
+                                        integer = item.integer,
+                                        default = item.default,
+                                        callbackId = registerCallback(cbFn),
+                                    }
+                                    outSec.items[#outSec.items + 1] = outItem
+                                end
+                            end
+                        end
+                        payload.sections[#payload.sections + 1] = outSec
+                    end
+                end
+            end
+            return nativeRegister(ownerMod, encodeJson(payload))
+        end,
+
+        Unregister = function(modId)
+            return nativeUnregister(tostring(modId or ownerMod))
+        end,
+
+        Get = function(modId, key)
+            return nativeGet(tostring(modId or ""), tostring(key or ""))
+        end,
+
+        Set = function(modId, key, value, triggerCallback)
+            return nativeSet(tostring(modId or ""), tostring(key or ""), value, triggerCallback == true)
+        end,
+
+        SetInfo = function(modId, key, text)
+            return nativeSetInfo(tostring(modId or ""), tostring(key or ""), tostring(text or ""))
+        end,
+
+        SetEnabled = function(modId, key, enabled)
+            return nativeSetEnabled(tostring(modId or ""), tostring(key or ""), enabled == true)
+        end,
+    }
+end
+)LUA";
     } // namespace
 
     auto LuaBridge::Instance() -> LuaBridge&
@@ -86,408 +248,372 @@ namespace ModManagerCore
                                RC::LuaMadeSimple::Lua* hookLua) -> void
     {
         const std::string ownerMod = Utf8::FromWide(modName);
-        lua_State* mainL = mainLua.get_lua_state() ? mainLua.get_lua_state() : lua.get_lua_state();
-        lua_State* hookL = (hookLua && hookLua->get_lua_state()) ? hookLua->get_lua_state() : mainL;
-
-        if (!mainL)
-        {
-            return;
-        }
+        auto* targetMain = &mainLua;
+        auto* targetHook = hookLua ? hookLua : &lua;
 
         {
             std::lock_guard lock{m_mutex};
             auto& binding = m_luaMods[ownerMod];
-            binding.mainState = mainL;
-            binding.hookState = hookL;
+            binding.mainLua = targetMain;
+            binding.hookLua = targetHook;
         }
 
-        // Inject global `ModMenu` table into the mod's shared global environment (_G)
-        InstallGlobalTable(mainL, ownerMod);
+        try
+        {
+            RegisterBridgeFunctions(*targetMain, ownerMod);
+        }
+        catch (const std::exception& e)
+        {
+            RC::Output::send<RC::LogLevel::Error>(
+                    STR("[ModManagerCore] Failed to inject ModMenu into Lua mod '{}': {}\n"),
+                    Utf8::ToWide(ownerMod),
+                    Utf8::ToWide(e.what()));
+        }
     }
 
     auto LuaBridge::OnLuaStop(RC::StringViewType modName,
-                              RC::LuaMadeSimple::Lua& lua,
-                              RC::LuaMadeSimple::Lua& mainLua,
+                              RC::LuaMadeSimple::Lua& /*lua*/,
+                              RC::LuaMadeSimple::Lua& /*mainLua*/,
                               RC::LuaMadeSimple::Lua& /*asyncLua*/,
                               RC::LuaMadeSimple::Lua* /*hookLua*/) -> void
     {
         const std::string ownerMod = Utf8::FromWide(modName);
-        auto storeRefs = ConfigStore::Instance().UnregisterModsByLuaOwner(ownerMod);
-
-        lua_State* stateToUnref = mainLua.get_lua_state() ? mainLua.get_lua_state() : lua.get_lua_state();
+        ConfigStore::Instance().UnregisterModsByLuaOwner(ownerMod);
 
         std::lock_guard lock{m_mutex};
-        auto it = m_luaMods.find(ownerMod);
-        if (it != m_luaMods.end())
-        {
-            if (!stateToUnref)
-            {
-                stateToUnref = it->second.mainState;
-            }
-            ReleaseRefsLocked(stateToUnref, it->second.callbackRefs);
-            m_luaMods.erase(it);
-        }
-        else
-        {
-            ReleaseRefsLocked(stateToUnref, storeRefs);
-        }
+        m_luaMods.erase(ownerMod);
     }
 
-    auto LuaBridge::ReleaseRefsLocked(lua_State* L, const std::vector<int>& refs) -> void
+    auto LuaBridge::RegisterBridgeFunctions(const RC::LuaMadeSimple::Lua& lua, const std::string& ownerMod) -> void
     {
-        if (!L)
+        lua.register_function("__ModMenu_NativeRegister", &LuaBridge::BridgeRegisterJson);
+        lua.register_function("__ModMenu_NativeUnregister", &LuaBridge::BridgeUnregister);
+        lua.register_function("__ModMenu_NativeGet", &LuaBridge::BridgeGet);
+        lua.register_function("__ModMenu_NativeSet", &LuaBridge::BridgeSet);
+        lua.register_function("__ModMenu_NativeSetInfo", &LuaBridge::BridgeSetInfo);
+        lua.register_function("__ModMenu_NativeSetEnabled", &LuaBridge::BridgeSetEnabled);
+
+        const std::string escapedOwner = EscapeLuaString(ownerMod);
+        std::string script{};
+        script.resize(std::strlen(kLuaBootstrapTemplate) + escapedOwner.size() + 16);
+        const int written = std::snprintf(script.data(), script.size(), kLuaBootstrapTemplate, escapedOwner.c_str());
+        if (written > 0)
         {
-            return;
-        }
-        for (const int ref : refs)
-        {
-            if (ref != LUA_NOREF && ref != LUA_REFNIL && ref >= 0)
-            {
-                luaL_unref(L, LUA_REGISTRYINDEX, ref);
-            }
+            script.resize(static_cast<size_t>(written));
+            lua.execute_string(script);
         }
     }
 
-    auto LuaBridge::InstallGlobalTable(lua_State* L, const std::string& ownerMod) -> void
-    {
-        lua_createtable(L, 0, 7);
-
-        auto registerMethod = [&](const char* name, lua_CFunction fn) {
-            lua_pushlstring(L, ownerMod.data(), ownerMod.size());
-            lua_pushcclosure(L, fn, 1);
-            lua_setfield(L, -2, name);
-        };
-
-        registerMethod("Register", &LuaBridge::LuaRegister);
-        registerMethod("Unregister", &LuaBridge::LuaUnregister);
-        registerMethod("Get", &LuaBridge::LuaGet);
-        registerMethod("Set", &LuaBridge::LuaSet);
-        registerMethod("SetInfo", &LuaBridge::LuaSetInfo);
-        registerMethod("SetEnabled", &LuaBridge::LuaSetEnabled);
-
-        lua_pushstring(L, "1.0.0");
-        lua_setfield(L, -2, "Version");
-
-        lua_setglobal(L, "ModMenu");
-    }
-
-    auto LuaBridge::PushSettingValue(lua_State* L, const SettingValue& val) -> void
+    auto LuaBridge::PushSettingValue(const RC::LuaMadeSimple::Lua& lua, const SettingValue& val) -> void
     {
         if (const auto* b = std::get_if<bool>(&val))
         {
-            lua_pushboolean(L, *b ? 1 : 0);
+            lua.set_bool(*b);
         }
         else if (const auto* i = std::get_if<int64_t>(&val))
         {
-            lua_pushinteger(L, static_cast<lua_Integer>(*i));
+            lua.set_integer(*i);
         }
         else if (const auto* d = std::get_if<double>(&val))
         {
-            lua_pushnumber(L, static_cast<lua_Number>(*d));
+            lua.set_number(*d);
         }
         else if (const auto* s = std::get_if<std::string>(&val))
         {
-            lua_pushlstring(L, s->data(), s->size());
+            lua.set_string(s->data(), s->size());
         }
         else
         {
-            lua_pushnil(L);
+            lua.set_nil();
         }
     }
 
-    auto LuaBridge::ReadSettingValue(lua_State* L, int index) -> SettingValue
+    auto LuaBridge::ReadSettingValue(const RC::LuaMadeSimple::Lua& lua) -> SettingValue
     {
-        const int type = lua_type(L, index);
-        if (type == LUA_TBOOLEAN)
+        if (lua.get_stack_size() < 1)
         {
-            return lua_toboolean(L, index) != 0;
+            return std::monostate{};
         }
-        if (type == LUA_TNUMBER)
+        if (lua.is_bool(1))
         {
-            if (lua_isinteger(L, index))
-            {
-                return static_cast<int64_t>(lua_tointeger(L, index));
-            }
-            return static_cast<double>(lua_tonumber(L, index));
+            return lua.get_bool(1);
         }
-        if (type == LUA_TSTRING)
+        if (lua.is_integer(1))
         {
-            size_t len = 0;
-            const char* str = lua_tolstring(L, index, &len);
-            return str ? std::string(str, len) : std::string{};
+            return lua.get_integer(1);
         }
+        if (lua.is_number(1))
+        {
+            return lua.get_number(1);
+        }
+        if (lua.is_string(1))
+        {
+            return std::string(lua.get_string(1));
+        }
+        lua.discard_value(1);
         return std::monostate{};
     }
 
-    auto LuaBridge::LuaRegister(lua_State* L) -> int
+    auto LuaBridge::BridgeRegisterJson(const RC::LuaMadeSimple::Lua& lua) -> int
     {
-        if (!lua_istable(L, 1))
+        if (lua.get_stack_size() < 2 || !lua.is_string(1))
         {
-            lua_pushboolean(L, 0);
+            lua.set_bool(false);
             return 1;
         }
-
-        const std::string ownerMod = GetOwnerModFromUpvalue(L);
-        std::vector<int> newRefs{};
-
-        ModDef def{};
-        def.id = GetOptionalStringField(L, 1, "id");
-        if (def.id.empty())
+        const std::string ownerMod(lua.get_string(1));
+        if (!lua.is_string(1))
         {
-            def.id = ownerMod;
+            lua.set_bool(false);
+            return 1;
         }
-        def.title = GetOptionalStringField(L, 1, "title", def.id);
-        def.order = static_cast<int32_t>(std::llround(GetOptionalNumberField(L, 1, "order", 100.0)));
-        def.luaOwnerMod = ownerMod;
+        const std::string jsonStr(lua.get_string(1));
 
-        lua_getfield(L, 1, "sections");
-        if (lua_istable(L, -1))
+        try
         {
-            const int sectionsIdx = lua_absindex(L, -1);
-            const lua_Integer sectionCount = luaL_len(L, sectionsIdx);
-            for (lua_Integer s = 1; s <= sectionCount; ++s)
+            const json root = json::parse(jsonStr);
+            if (!root.is_object())
             {
-                lua_rawgeti(L, sectionsIdx, s);
-                if (lua_istable(L, -1))
+                lua.set_bool(false);
+                return 1;
+            }
+
+            ModDef def{};
+            def.id = root.value("id", ownerMod);
+            def.title = root.value("title", def.id);
+            def.order = root.value("order", 100);
+            def.luaOwnerMod = ownerMod;
+
+            if (root.contains("sections") && root["sections"].is_array())
+            {
+                for (const auto& jSec : root["sections"])
                 {
-                    const int secIdx = lua_absindex(L, -1);
-                    SectionDef sec{};
-                    sec.title = GetOptionalStringField(L, secIdx, "title", def.title);
-
-                    lua_getfield(L, secIdx, "items");
-                    if (lua_istable(L, -1))
+                    if (!jSec.is_object())
                     {
-                        const int itemsIdx = lua_absindex(L, -1);
-                        const lua_Integer itemCount = luaL_len(L, itemsIdx);
-                        for (lua_Integer k = 1; k <= itemCount; ++k)
+                        continue;
+                    }
+                    SectionDef sec{};
+                    sec.title = jSec.value("title", def.title);
+
+                    if (jSec.contains("items") && jSec["items"].is_array())
+                    {
+                        for (const auto& jItem : jSec["items"])
                         {
-                            lua_rawgeti(L, itemsIdx, k);
-                            if (lua_istable(L, -1))
+                            if (!jItem.is_object())
                             {
-                                const int itemIdx = lua_absindex(L, -1);
-                                ItemDef item{};
-                                item.luaOwnerMod = ownerMod;
-
-                                const std::string typeStr = ToLowerAscii(GetOptionalStringField(L, itemIdx, "type", "info"));
-                                if (typeStr == "toggle")
-                                {
-                                    item.type = ItemType::Toggle;
-                                }
-                                else if (typeStr == "select")
-                                {
-                                    item.type = ItemType::Select;
-                                }
-                                else if (typeStr == "slider")
-                                {
-                                    item.type = ItemType::Slider;
-                                }
-                                else if (typeStr == "button")
-                                {
-                                    item.type = ItemType::Button;
-                                }
-                                else
-                                {
-                                    item.type = ItemType::Info;
-                                }
-
-                                item.key = GetOptionalStringField(L, itemIdx, "key");
-                                item.label = GetOptionalStringField(L, itemIdx, "label", item.key);
-                                item.valueText = GetOptionalStringField(L, itemIdx, "value");
-                                item.locked = GetOptionalBoolField(L, itemIdx, "locked", false);
-                                item.enabled = GetOptionalBoolField(L, itemIdx, "enabled", true);
-
-                                if (item.type == ItemType::Toggle || item.type == ItemType::Select)
-                                {
-                                    lua_getfield(L, itemIdx, "options");
-                                    if (lua_istable(L, -1))
-                                    {
-                                        const int optsIdx = lua_absindex(L, -1);
-                                        const lua_Integer optCount = luaL_len(L, optsIdx);
-                                        for (lua_Integer o = 1; o <= optCount; ++o)
-                                        {
-                                            lua_rawgeti(L, optsIdx, o);
-                                            if (lua_isstring(L, -1))
-                                            {
-                                                size_t len = 0;
-                                                const char* str = lua_tolstring(L, -1, &len);
-                                                if (str)
-                                                {
-                                                    item.options.emplace_back(str, len);
-                                                }
-                                            }
-                                            lua_pop(L, 1);
-                                        }
-                                    }
-                                    lua_pop(L, 1);
-                                }
-
-                                if (item.type == ItemType::Toggle && item.options.size() < 2)
-                                {
-                                    item.options = {"开启", "关闭"};
-                                }
-
-                                if (item.type == ItemType::Slider)
-                                {
-                                    item.minValue = GetOptionalNumberField(L, itemIdx, "min", 0.0);
-                                    item.maxValue = GetOptionalNumberField(L, itemIdx, "max", 100.0);
-                                    item.step = GetOptionalNumberField(L, itemIdx, "step", 1.0);
-                                    const bool stepIsInt = std::abs(item.step - std::round(item.step)) < 1e-6;
-                                    const bool boundsAreInt =
-                                            std::abs(item.minValue - std::round(item.minValue)) < 1e-6 &&
-                                            std::abs(item.maxValue - std::round(item.maxValue)) < 1e-6;
-                                    item.integerOnly = GetOptionalBoolField(L, itemIdx, "integer", stepIsInt && boundsAreInt);
-                                }
-
-                                lua_getfield(L, itemIdx, "default");
-                                item.defaultValue = ReadSettingValue(L, -1);
-                                lua_pop(L, 1);
-
-                                const char* cbField = (item.type == ItemType::Button) ? "onClick" : "onChange";
-                                lua_getfield(L, itemIdx, cbField);
-                                if (lua_isfunction(L, -1))
-                                {
-                                    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-                                    item.luaCallbackRef = ref;
-                                    newRefs.push_back(ref);
-                                }
-                                else
-                                {
-                                    lua_pop(L, 1);
-                                }
-
-                                sec.items.push_back(std::move(item));
+                                continue;
                             }
-                            lua_pop(L, 1);
+                            ItemDef item{};
+                            item.luaOwnerMod = ownerMod;
+
+                            const std::string typeStr = ToLowerAscii(jItem.value("type", std::string{"info"}));
+                            if (typeStr == "toggle")
+                            {
+                                item.type = ItemType::Toggle;
+                            }
+                            else if (typeStr == "select")
+                            {
+                                item.type = ItemType::Select;
+                            }
+                            else if (typeStr == "slider")
+                            {
+                                item.type = ItemType::Slider;
+                            }
+                            else if (typeStr == "button")
+                            {
+                                item.type = ItemType::Button;
+                            }
+                            else
+                            {
+                                item.type = ItemType::Info;
+                            }
+
+                            item.key = jItem.value("key", std::string{});
+                            item.label = jItem.value("label", item.key);
+                            item.valueText = jItem.value("value", std::string{});
+                            item.locked = jItem.value("locked", false);
+                            item.enabled = jItem.value("enabled", true);
+                            item.luaCallbackRef = jItem.value("callbackId", -1);
+
+                            if (jItem.contains("options") && jItem["options"].is_array())
+                            {
+                                for (const auto& opt : jItem["options"])
+                                {
+                                    if (opt.is_string())
+                                    {
+                                        item.options.push_back(opt.get<std::string>());
+                                    }
+                                }
+                            }
+                            if (item.type == ItemType::Toggle && item.options.size() < 2)
+                            {
+                                item.options = {"开启", "关闭"};
+                            }
+
+                            if (item.type == ItemType::Slider)
+                            {
+                                item.minValue = jItem.value("min", 0.0);
+                                item.maxValue = jItem.value("max", 100.0);
+                                item.step = jItem.value("step", 1.0);
+                                const bool stepIsInt = std::abs(item.step - std::round(item.step)) < 1e-6;
+                                const bool boundsAreInt =
+                                        std::abs(item.minValue - std::round(item.minValue)) < 1e-6 &&
+                                        std::abs(item.maxValue - std::round(item.maxValue)) < 1e-6;
+                                item.integerOnly = jItem.value("integer", stepIsInt && boundsAreInt);
+                            }
+
+                            if (jItem.contains("default"))
+                            {
+                                item.defaultValue = JsonToSettingValue(jItem["default"]);
+                            }
+
+                            sec.items.push_back(std::move(item));
                         }
                     }
-                    lua_pop(L, 1);
 
                     def.sections.push_back(std::move(sec));
                 }
-                lua_pop(L, 1);
             }
-        }
-        lua_pop(L, 1);
 
-        const std::string registeredId = def.id;
-        const bool ok = ConfigStore::Instance().RegisterMod(std::move(def));
-        if (ok)
-        {
-            std::lock_guard lock{Instance().m_mutex};
-            auto& binding = Instance().m_luaMods[ownerMod];
-            binding.callbackRefs.insert(binding.callbackRefs.end(), newRefs.begin(), newRefs.end());
-            RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Lua mod '{}' registered menu '{}'\n"), Utf8::ToWide(ownerMod), Utf8::ToWide(registeredId));
+            const std::string registeredId = def.id;
+            const bool ok = ConfigStore::Instance().RegisterMod(std::move(def));
+            if (ok)
+            {
+                RC::Output::send<RC::LogLevel::Normal>(
+                        STR("[ModManagerCore] Lua mod '{}' registered menu '{}'\n"),
+                        Utf8::ToWide(ownerMod),
+                        Utf8::ToWide(registeredId));
+            }
+            lua.set_bool(ok);
+            return 1;
         }
-        else
+        catch (const std::exception& e)
         {
-            std::lock_guard lock{Instance().m_mutex};
-            Instance().ReleaseRefsLocked(L, newRefs);
+            RC::Output::send<RC::LogLevel::Error>(
+                    STR("[ModManagerCore] Register JSON parse error from '{}': {}\n"),
+                    Utf8::ToWide(ownerMod),
+                    Utf8::ToWide(e.what()));
+            lua.set_bool(false);
+            return 1;
         }
+    }
 
-        lua_pushboolean(L, ok ? 1 : 0);
+    auto LuaBridge::BridgeUnregister(const RC::LuaMadeSimple::Lua& lua) -> int
+    {
+        if (lua.get_stack_size() < 1 || !lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string modId(lua.get_string(1));
+        lua.set_bool(ConfigStore::Instance().UnregisterMod(modId));
         return 1;
     }
 
-    auto LuaBridge::LuaUnregister(lua_State* L) -> int
+    auto LuaBridge::BridgeGet(const RC::LuaMadeSimple::Lua& lua) -> int
     {
-        if (!lua_isstring(L, 1))
+        if (lua.get_stack_size() < 2 || !lua.is_string(1))
         {
-            lua_pushboolean(L, 0);
+            lua.set_nil();
             return 1;
         }
-        size_t len = 0;
-        const char* id = lua_tolstring(L, 1, &len);
-        const bool ok = ConfigStore::Instance().UnregisterMod(std::string(id, len));
-        lua_pushboolean(L, ok ? 1 : 0);
-        return 1;
-    }
-
-    auto LuaBridge::LuaGet(lua_State* L) -> int
-    {
-        if (!lua_isstring(L, 1) || !lua_isstring(L, 2))
+        const std::string modId(lua.get_string(1));
+        if (!lua.is_string(1))
         {
-            lua_pushnil(L);
+            lua.set_nil();
             return 1;
         }
-        size_t modLen = 0;
-        size_t keyLen = 0;
-        const char* modId = lua_tolstring(L, 1, &modLen);
-        const char* key = lua_tolstring(L, 2, &keyLen);
+        const std::string key(lua.get_string(1));
 
-        auto val = ConfigStore::Instance().GetValue(std::string(modId, modLen), std::string(key, keyLen));
+        auto val = ConfigStore::Instance().GetValue(modId, key);
         if (!val.has_value())
         {
-            lua_pushnil(L);
+            lua.set_nil();
             return 1;
         }
-        PushSettingValue(L, *val);
+        PushSettingValue(lua, *val);
         return 1;
     }
 
-    auto LuaBridge::LuaSet(lua_State* L) -> int
+    auto LuaBridge::BridgeSet(const RC::LuaMadeSimple::Lua& lua) -> int
     {
-        if (!lua_isstring(L, 1) || !lua_isstring(L, 2))
+        if (lua.get_stack_size() < 3 || !lua.is_string(1))
         {
-            lua_pushboolean(L, 0);
+            lua.set_bool(false);
             return 1;
         }
-        size_t modLen = 0;
-        size_t keyLen = 0;
-        const char* modId = lua_tolstring(L, 1, &modLen);
-        const char* key = lua_tolstring(L, 2, &keyLen);
-        const SettingValue val = ReadSettingValue(L, 3);
-        const bool triggerCallback = lua_gettop(L) >= 4 && lua_toboolean(L, 4) != 0;
+        const std::string modId(lua.get_string(1));
+        if (!lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string key(lua.get_string(1));
+        const SettingValue val = ReadSettingValue(lua);
+        bool triggerCallback = false;
+        if (lua.get_stack_size() >= 1 && lua.is_bool(1))
+        {
+            triggerCallback = lua.get_bool(1);
+        }
 
-        const bool ok = ConfigStore::Instance().SetValue(std::string(modId, modLen), std::string(key, keyLen), val, triggerCallback, true);
-        lua_pushboolean(L, ok ? 1 : 0);
+        const bool ok = ConfigStore::Instance().SetValue(modId, key, val, triggerCallback, true);
+        lua.set_bool(ok);
         return 1;
     }
 
-    auto LuaBridge::LuaSetInfo(lua_State* L) -> int
+    auto LuaBridge::BridgeSetInfo(const RC::LuaMadeSimple::Lua& lua) -> int
     {
-        if (!lua_isstring(L, 1) || !lua_isstring(L, 2) || !lua_isstring(L, 3))
+        if (lua.get_stack_size() < 3 || !lua.is_string(1))
         {
-            lua_pushboolean(L, 0);
+            lua.set_bool(false);
             return 1;
         }
-        size_t modLen = 0;
-        size_t keyLen = 0;
-        size_t textLen = 0;
-        const char* modId = lua_tolstring(L, 1, &modLen);
-        const char* key = lua_tolstring(L, 2, &keyLen);
-        const char* text = lua_tolstring(L, 3, &textLen);
+        const std::string modId(lua.get_string(1));
+        if (!lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string key(lua.get_string(1));
+        if (!lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string text(lua.get_string(1));
 
-        const bool ok = ConfigStore::Instance().SetInfo(std::string(modId, modLen), std::string(key, keyLen), std::string(text, textLen));
-        lua_pushboolean(L, ok ? 1 : 0);
+        lua.set_bool(ConfigStore::Instance().SetInfo(modId, key, text));
         return 1;
     }
 
-    auto LuaBridge::LuaSetEnabled(lua_State* L) -> int
+    auto LuaBridge::BridgeSetEnabled(const RC::LuaMadeSimple::Lua& lua) -> int
     {
-        if (!lua_isstring(L, 1) || !lua_isstring(L, 2))
+        if (lua.get_stack_size() < 3 || !lua.is_string(1))
         {
-            lua_pushboolean(L, 0);
+            lua.set_bool(false);
             return 1;
         }
-        size_t modLen = 0;
-        size_t keyLen = 0;
-        const char* modId = lua_tolstring(L, 1, &modLen);
-        const char* key = lua_tolstring(L, 2, &keyLen);
-        const bool enabled = lua_toboolean(L, 3) != 0;
+        const std::string modId(lua.get_string(1));
+        if (!lua.is_string(1))
+        {
+            lua.set_bool(false);
+            return 1;
+        }
+        const std::string key(lua.get_string(1));
+        const bool enabled = (lua.get_stack_size() >= 1 && lua.is_bool(1)) ? lua.get_bool(1) : false;
 
-        const bool ok = ConfigStore::Instance().SetEnabled(std::string(modId, modLen), std::string(key, keyLen), enabled);
-        lua_pushboolean(L, ok ? 1 : 0);
+        lua.set_bool(ConfigStore::Instance().SetEnabled(modId, key, enabled));
         return 1;
     }
 
     auto LuaBridge::DispatchLuaCallback(const PendingCallback& cb) -> void
     {
-        if (cb.luaCallbackRef < 0 || cb.luaOwnerMod.empty())
+        if (cb.luaCallbackRef <= 0 || cb.luaOwnerMod.empty())
         {
             return;
         }
 
-        lua_State* targetState = nullptr;
+        RC::LuaMadeSimple::Lua* targetLua = nullptr;
         {
             std::lock_guard lock{m_mutex};
             auto it = m_luaMods.find(cb.luaOwnerMod);
@@ -495,47 +621,31 @@ namespace ModManagerCore
             {
                 return;
             }
-            targetState = it->second.hookState ? it->second.hookState : it->second.mainState;
+            targetLua = it->second.hookLua ? it->second.hookLua : it->second.mainLua;
         }
 
-        if (!targetState)
+        if (!targetLua)
         {
             return;
         }
 
-        const int stackTop = lua_gettop(targetState);
-        lua_rawgeti(targetState, LUA_REGISTRYINDEX, cb.luaCallbackRef);
-        if (!lua_isfunction(targetState, -1))
+        try
         {
-            lua_settop(targetState, stackTop);
-            return;
+            targetLua->prepare_function_call("__ModMenu_InvokeCallback");
+            targetLua->set_integer(cb.luaCallbackRef);
+            targetLua->set_bool(cb.isClick);
+            PushSettingValue(*targetLua, cb.value);
+            targetLua->set_string(cb.key.data(), cb.key.size());
+            targetLua->call_function(4, 0);
         }
-
-        int argCount = 0;
-        if (cb.isClick)
+        catch (const std::exception& e)
         {
-            lua_pushlstring(targetState, cb.key.data(), cb.key.size());
-            argCount = 1;
-        }
-        else
-        {
-            PushSettingValue(targetState, cb.value);
-            lua_pushlstring(targetState, cb.key.data(), cb.key.size());
-            argCount = 2;
-        }
-
-        const int status = lua_pcall(targetState, argCount, 0, 0);
-        if (status != LUA_OK)
-        {
-            const char* err = lua_tostring(targetState, -1);
             RC::Output::send<RC::LogLevel::Error>(
-                    STR("[ModManagerCore] Lua callback error in '{}' ({}.{}): {}\n"),
+                    STR("[ModManagerCore] Failed invoking Lua callback in '{}' ({}.{}): {}\n"),
                     Utf8::ToWide(cb.luaOwnerMod),
                     Utf8::ToWide(cb.modId),
                     Utf8::ToWide(cb.key),
-                    Utf8::ToWide(err ? err : "unknown error"));
+                    Utf8::ToWide(e.what()));
         }
-
-        lua_settop(targetState, stackTop);
     }
 } // namespace ModManagerCore

@@ -8,7 +8,6 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
-#include <vector>
 
 namespace ModManagerCore
 {
@@ -35,25 +34,23 @@ namespace ModManagerCore
       private:
         struct LuaModBinding
         {
-            lua_State* mainState{nullptr};
-            lua_State* hookState{nullptr};
-            std::vector<int> callbackRefs{};
+            RC::LuaMadeSimple::Lua* mainLua{nullptr};
+            RC::LuaMadeSimple::Lua* hookLua{nullptr};
         };
 
         LuaBridge() = default;
 
-        auto InstallGlobalTable(lua_State* L, const std::string& ownerMod) -> void;
-        auto ReleaseRefsLocked(lua_State* L, const std::vector<int>& refs) -> void;
+        static auto RegisterBridgeFunctions(const RC::LuaMadeSimple::Lua& lua, const std::string& ownerMod) -> void;
 
-        static auto LuaRegister(lua_State* L) -> int;
-        static auto LuaUnregister(lua_State* L) -> int;
-        static auto LuaGet(lua_State* L) -> int;
-        static auto LuaSet(lua_State* L) -> int;
-        static auto LuaSetInfo(lua_State* L) -> int;
-        static auto LuaSetEnabled(lua_State* L) -> int;
+        static auto BridgeRegisterJson(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeUnregister(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeGet(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeSet(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeSetInfo(const RC::LuaMadeSimple::Lua& lua) -> int;
+        static auto BridgeSetEnabled(const RC::LuaMadeSimple::Lua& lua) -> int;
 
-        static auto PushSettingValue(lua_State* L, const SettingValue& val) -> void;
-        static auto ReadSettingValue(lua_State* L, int index) -> SettingValue;
+        static auto PushSettingValue(const RC::LuaMadeSimple::Lua& lua, const SettingValue& val) -> void;
+        static auto ReadSettingValue(const RC::LuaMadeSimple::Lua& lua) -> SettingValue;
 
       private:
         std::mutex m_mutex{};
