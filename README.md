@@ -42,7 +42,15 @@ ModMenu.Register({
 5. `ModMenu.SetInfo(modId, key, text) -> boolean`：动态更新 `info` 行文案。
 6. `ModMenu.SetEnabled(modId, key, enabled) -> boolean`：动态启用/禁用控件（对 `locked = true` 的下拉框同步切换锁状态）。
 
-完整示例见 [`examples/DemoMod/Scripts/main.lua`](examples/DemoMod/Scripts/main.lua)。
+完整 API 演示见 [`examples/DemoMod/Scripts/main.lua`](examples/DemoMod/Scripts/main.lua)，仓库 `examples/` 目录还包含以下真实接入的实用模组示例：
+
+1. [`examples/AutoReelMod`](examples/AutoReelMod/Scripts/main.lua)：自动钓鱼（总开关、自动甩竿、延迟滑块）
+2. [`examples/TownAutoHealMod`](examples/TownAutoHealMod/Scripts/main.lua)：进城自动回满（开关、触发模式下拉框、手动回满按钮）
+3. [`examples/CourierStationF2Mod`](examples/CourierStationF2Mod/Scripts/main.lua)：驿站快捷与免费（F2 开关、免费开关及原价恢复、打开驿站按钮）
+4. [`examples/YuAutoSaveMod`](examples/YuAutoSaveMod/Scripts/main.lua)：过图自动存档（开关、立即存档按钮）
+5. [`examples/YuCompareLootMod`](examples/YuCompareLootMod/Scripts/main.lua)：切磋全掉落（全掉落开关、左侧提示补齐开关）
+6. [`examples/YuSleepMusicMod`](examples/YuSleepMusicMod/Scripts/main.lua)：睡眠音效（开关、音量滑块）
+7. [`examples/YuDebugTraceMod`](examples/YuDebugTraceMod/Scripts/main.lua)：调试函数追踪（按需延迟挂钩开关）
 
 ## 构建指南（匹配 UE4SS v4.0.0 `Game__Shipping__Win64`）
 
