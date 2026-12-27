@@ -59,9 +59,7 @@ namespace ModManagerCore
 
         // Executed inside UE4SS.dll's own Lua VM via LuaMadeSimple::Lua::execute_string.
         // Keeps callbacks in a Lua-local table indexed by integer ID, eliminating raw lua_* cross-DLL calls.
-        constexpr const char* kLuaBootstrapTemplate = R"LUA(
-do
-    local ownerMod = "%s"
+        constexpr const char* kLuaBootstrapBody = R"LUA(
     local nativeRegister = __ModMenu_NativeRegister
     local nativeUnregister = __ModMenu_NativeUnregister
     local nativeGet = __ModMenu_NativeGet
@@ -295,13 +293,12 @@ end
 
         const std::string escapedOwner = EscapeLuaString(ownerMod);
         std::string script{};
-        script.resize(std::strlen(kLuaBootstrapTemplate) + escapedOwner.size() + 16);
-        const int written = std::snprintf(script.data(), script.size(), kLuaBootstrapTemplate, escapedOwner.c_str());
-        if (written > 0)
-        {
-            script.resize(static_cast<size_t>(written));
-            lua.execute_string(script);
-        }
+        script.reserve(std::strlen(kLuaBootstrapBody) + escapedOwner.size() + 48);
+        script.append("do\n    local ownerMod = \"");
+        script.append(escapedOwner);
+        script.append("\"\n");
+        script.append(kLuaBootstrapBody);
+        lua.execute_string(script);
     }
 
     auto LuaBridge::PushSettingValue(const RC::LuaMadeSimple::Lua& lua, const SettingValue& val) -> void
