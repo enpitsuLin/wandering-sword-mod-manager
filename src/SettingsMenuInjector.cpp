@@ -238,7 +238,7 @@ namespace ModManagerCore
         }
     }
 
-    auto SettingsMenuInjector::OnProcessEventPost(UObject* context, UFunction* function, void* /*params*/) -> void
+    auto SettingsMenuInjector::OnProcessEventPost(UObject* context, UFunction* function, void* params) -> void
     {
         if (!context || !function)
         {
@@ -252,8 +252,58 @@ namespace ModManagerCore
         static const FName visualShowName(STR("EVT_VisualShow"), FNAME_Add);
         static const FName handleMainBtnName(STR("HandleMainBtn"), FNAME_Add);
         static const FName updateActiveStatusName(STR("EVT_UpdateActiveStatus"), FNAME_Add);
+        static const FName startShowName(STR("EVT_StartShow"), FNAME_Add);
 
         const FName fnName = function->GetNamePrivate();
+
+        // Built-in BPVE_MicroPopupMsg leaves TXT_Num as default "Text Block" when MsgNum == 0.
+        if (fnName == startShowName && params)
+        {
+            if (UClass* cls = context->GetClassPrivate(); UMG::IsValid(cls))
+            {
+                const auto clsName = cls->GetName();
+                if (clsName == STR("BPVE_MicroPopupMsg_C") || clsName == STR("JHNeoUIMicroPopupMsgVE"))
+                {
+                    int32_t msgNum = 1;
+                    for (FProperty* prop : TFieldRange<FProperty>(function, EFieldIterationFlags::IncludeDeprecated))
+                    {
+                        if (!prop->HasAnyPropertyFlags(CPF_Parm) || prop->HasAnyPropertyFlags(CPF_ReturnParm))
+                        {
+                            continue;
+                        }
+                        if (auto* structProp = CastField<FStructProperty>(prop))
+                        {
+                            UStruct* itemStruct = structProp->GetStruct();
+                            void* itemPtr = structProp->ContainerPtrToValuePtr<void>(params);
+                            if (itemStruct && itemPtr)
+                            {
+                                if (FProperty* numProp = itemStruct->GetPropertyByNameInChain(L"MsgNum"))
+                                {
+                                    if (auto* ptr = numProp->ContainerPtrToValuePtr<int32_t>(itemPtr))
+                                    {
+                                        msgNum = *ptr;
+                                    }
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    if (UObject* txtNum = UMG::GetObjectProp(context, L"TXT_Num"))
+                    {
+                        if (msgNum == 0)
+                        {
+                            UMG::SetTextBlockText(txtNum, L"");
+                            UMG::SetVisibility(txtNum, UMG::VIS_COLLAPSED);
+                        }
+                        else
+                        {
+                            UMG::SetVisibility(txtNum, UMG::VIS_HIT_TEST_INVISIBLE);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
 
         if (fnName == establishTabBtnsName && IsConfigView2Object(context))
         {
