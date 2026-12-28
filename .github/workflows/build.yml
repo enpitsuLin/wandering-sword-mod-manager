@@ -33,16 +33,24 @@ jobs:
           submodules: recursive
           token: ${{ secrets.UEPSEUDO_PAT }}
 
-      - name: Setup MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
+      - name: Setup MSVC x64 and Ninja environment
+        run: |
+          python scripts/ci_setup.py --setup-msvc
 
-      - name: Setup Ninja
-        uses: seanmiddleditch/gha-setup-ninja@v6
+      - name: Verify build tools
+        run: |
+          (Get-Command cl).Source
+          (Get-Command ml64).Source
+          ninja --version
+          cmake --version
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Normalize submodule mtimes and resolve cache metadata
+        id: submod
+        run: |
+          python scripts/ci_setup.py --normalize-mtime
 
       - name: Cache FetchContent dependencies
         uses: actions/cache@v6
@@ -52,7 +60,34 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cmake-deps-
 
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-cargo-${{ hashFiles('deps/RE-UE4SS/deps/first/patternsleuth_bind/Cargo.lock', 'deps/RE-UE4SS/deps/first/patternsleuth_bind/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Cache RE-UE4SS build artifacts
+        id: cache-build
+        uses: actions/cache@v6
+        with:
+          path: |
+            build
+            !build/_deps
+            !build/stage
+            !build/ModManagerCore-Win64-Shipping.zip
+            !build/CMakeFiles/ModManagerCore.dir
+            !build/main.dll
+            !build/main.lib
+            !build/main.pdb
+          key: ${{ runner.os }}-ue4ss-build-msvc-shipping-${{ hashFiles('CMakeLists.txt', 'deps/RE-UE4SS/CMakeLists.txt', '.gitmodules') }}-${{ steps.submod.outputs.ue4ss_sha }}
+
       - name: Configure CMake (Ninja + MSVC)
+        if: steps.cache-build.outputs.cache-hit != 'true'
         run: |
           cmake -S . -B build -G Ninja `
             -DCMAKE_BUILD_TYPE=Game__Shipping__Win64 `
