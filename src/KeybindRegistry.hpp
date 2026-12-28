@@ -223,4 +223,57 @@ namespace ModManagerCore::Keybinds
     {
         return vk != 0 && (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
     }
+
+    constexpr uint16_t GAMEPAD_A = 0x1000;
+    constexpr uint16_t GAMEPAD_B = 0x2000;
+
+    inline auto PollGamepadButtons() -> uint16_t
+    {
+        struct XInputGamepadRaw
+        {
+            uint16_t wButtons;
+            uint8_t bLeftTrigger;
+            uint8_t bRightTrigger;
+            int16_t sThumbLX;
+            int16_t sThumbLY;
+            int16_t sThumbRX;
+            int16_t sThumbRY;
+        };
+        struct XInputStateRaw
+        {
+            uint32_t dwPacketNumber;
+            XInputGamepadRaw Gamepad;
+        };
+        using XInputGetStateFn = uint32_t(WINAPI*)(uint32_t, XInputStateRaw*);
+
+        static XInputGetStateFn getStateFn = []() -> XInputGetStateFn {
+            for (const wchar_t* dll : {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll"})
+            {
+                if (HMODULE mod = LoadLibraryW(dll))
+                {
+                    if (auto fn = reinterpret_cast<XInputGetStateFn>(GetProcAddress(mod, "XInputGetState")))
+                    {
+                        return fn;
+                    }
+                }
+            }
+            return nullptr;
+        }();
+
+        if (!getStateFn)
+        {
+            return 0;
+        }
+
+        uint16_t combined = 0;
+        for (uint32_t idx = 0; idx < 4; ++idx)
+        {
+            XInputStateRaw st{};
+            if (getStateFn(idx, &st) == 0) // ERROR_SUCCESS
+            {
+                combined |= st.Gamepad.wButtons;
+            }
+        }
+        return combined;
+    }
 } // namespace ModManagerCore::Keybinds

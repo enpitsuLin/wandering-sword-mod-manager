@@ -557,6 +557,193 @@ namespace ModManagerCore::UMG
         return params.GetBoolReturn(false);
     }
 
+    auto HasAnyUserFocus(UObject* widget) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(widget, L"HasAnyUserFocus");
+        if (!fn)
+        {
+            fn = FindFunctionOnObject(widget, L"HasKeyboardFocus");
+        }
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        widget->ProcessEvent(fn, params.Raw());
+        return params.GetBoolReturn(false);
+    }
+
+    auto HasUserFocusedDescendants(UObject* widget, UObject* playerController) -> bool
+    {
+        if (!IsValid(playerController))
+        {
+            return false;
+        }
+        UFunction* fn = FindFunctionOnObject(widget, L"HasUserFocusedDescendants");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<UObject*>(0, playerController);
+        widget->ProcessEvent(fn, params.Raw());
+        return params.GetBoolReturn(false);
+    }
+
+    auto HasFocusOrFocusedDescendants(UObject* widget, UObject* playerController) -> bool
+    {
+        return HasAnyUserFocus(widget) || HasUserFocusedDescendants(widget, playerController);
+    }
+
+    auto SetUserFocus(UObject* widget, UObject* playerController) -> bool
+    {
+        if (!IsValid(widget))
+        {
+            return false;
+        }
+        if (IsValid(playerController))
+        {
+            if (UFunction* fn = FindFunctionOnObject(widget, L"SetUserFocus"))
+            {
+                ParamBuffer params{fn};
+                params.SetArg<UObject*>(0, playerController);
+                widget->ProcessEvent(fn, params.Raw());
+                return true;
+            }
+        }
+        if (UFunction* fn = FindFunctionOnObject(widget, L"SetKeyboardFocus"))
+        {
+            ParamBuffer params{fn};
+            widget->ProcessEvent(fn, params.Raw());
+            return true;
+        }
+        return false;
+    }
+
+    auto SetNavigationRuleBase(UObject* widget, uint8_t direction, uint8_t rule) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(widget, L"SetNavigationRuleBase");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<uint8_t>(0, direction);
+        params.SetArg<uint8_t>(1, rule);
+        widget->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto SetNavigationRuleExplicit(UObject* widget, uint8_t direction, UObject* targetWidget) -> bool
+    {
+        if (!IsValid(targetWidget))
+        {
+            return false;
+        }
+        UFunction* fn = FindFunctionOnObject(widget, L"SetNavigationRuleExplicit");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<uint8_t>(0, direction);
+        params.SetArg<UObject*>(1, targetWidget);
+        widget->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto IsGamepadMode(UObject* neoUIWidget) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(neoUIWidget, L"BP_IsGamepadMode");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        neoUIWidget->ProcessEvent(fn, params.Raw());
+        return params.GetBoolReturn(false);
+    }
+
+    auto IsInputKeyDown(UObject* playerController, std::wstring_view keyName) -> bool
+    {
+        if (!IsValid(playerController) || keyName.empty())
+        {
+            return false;
+        }
+        UFunction* fn = FindFunctionOnObject(playerController, L"IsInputKeyDown");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        auto* keyProp = CastField<FStructProperty>(params.GetInputParam(0));
+        if (!keyProp)
+        {
+            return false;
+        }
+        UStruct* keyStruct = keyProp->GetStruct();
+        void* keyPtr = keyProp->ContainerPtrToValuePtr<void>(params.Raw());
+        if (!keyStruct || !keyPtr)
+        {
+            return false;
+        }
+        if (FProperty* nameProp = keyStruct->GetPropertyByNameInChain(L"KeyName"))
+        {
+            if (auto* ptr = nameProp->ContainerPtrToValuePtr<FName>(keyPtr))
+            {
+                const std::wstring owned(keyName);
+                *ptr = FName(owned.c_str(), FNAME_Add);
+            }
+        }
+        playerController->ProcessEvent(fn, params.Raw());
+        return params.GetBoolReturn(false);
+    }
+
+    auto GetNeoUIOwnerVM(UObject* neoUIView) -> UObject*
+    {
+        UFunction* fn = FindFunctionOnObject(neoUIView, L"GetOwnerVM_Unsafe");
+        if (!fn)
+        {
+            return nullptr;
+        }
+        ParamBuffer params{fn};
+        neoUIView->ProcessEvent(fn, params.Raw());
+        UObject* vm = params.GetReturn<UObject*>(nullptr);
+        return IsValid(vm) ? vm : nullptr;
+    }
+
+    auto CallShowVM(UObject* vm) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(vm, L"Show");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        vm->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
+    auto ScrollWidgetIntoView(UObject* scrollBox, UObject* widget) -> bool
+    {
+        if (!IsValid(widget))
+        {
+            return false;
+        }
+        UFunction* fn = FindFunctionOnObject(scrollBox, L"ScrollWidgetIntoView");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        params.SetArg<UObject*>(0, widget);
+        params.SetBoolArg(1, true);   // AnimateScroll
+        params.SetArg<uint8_t>(2, 0); // EDescendantScrollDestination::IntoView
+        params.SetArg<float>(3, 24.0f); // Padding
+        scrollBox->ProcessEvent(fn, params.Raw());
+        return true;
+    }
+
     auto AddChild(UObject* panel, UObject* child) -> UObject*
     {
         if (!IsValid(child))
@@ -1196,6 +1383,18 @@ namespace ModManagerCore::UMG
         ParamBuffer params{fn};
         combo->ProcessEvent(fn, params.Raw());
         return params.GetReturn<int32_t>(-1);
+    }
+
+    auto ComboIsOpen(UObject* combo) -> bool
+    {
+        UFunction* fn = FindFunctionOnObject(combo, L"IsOpen");
+        if (!fn)
+        {
+            return false;
+        }
+        ParamBuffer params{fn};
+        combo->ProcessEvent(fn, params.Raw());
+        return params.GetBoolReturn(false);
     }
 
     auto SliderSetValue(UObject* slider, float value) -> bool

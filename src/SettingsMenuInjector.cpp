@@ -450,6 +450,32 @@ namespace ModManagerCore
             return std::clamp(textWidth + 56.0f, 164.0f, 360.0f);
         }
 
+        auto IsGamepadConfirmDown(UObject* pc) -> bool
+        {
+            if (!Keybinds::IsGameWindowForeground())
+            {
+                return false;
+            }
+            if ((Keybinds::PollGamepadButtons() & Keybinds::GAMEPAD_A) != 0)
+            {
+                return true;
+            }
+            return UMG::IsInputKeyDown(pc, L"Gamepad_FaceButton_Bottom") || Keybinds::IsVkDown(VK_RETURN);
+        }
+
+        auto IsGamepadCancelDown(UObject* pc) -> bool
+        {
+            if (!Keybinds::IsGameWindowForeground())
+            {
+                return false;
+            }
+            if ((Keybinds::PollGamepadButtons() & Keybinds::GAMEPAD_B) != 0)
+            {
+                return true;
+            }
+            return UMG::IsInputKeyDown(pc, L"Gamepad_FaceButton_Right") || Keybinds::IsVkDown(VK_ESCAPE);
+        }
+
         auto IsConfigView2Object(UObject* obj) -> bool
         {
             if (!UMG::IsValid(obj))
@@ -499,8 +525,11 @@ namespace ModManagerCore
                 {false, false, STR("ModManagerCore"), STR("SettingsMenuInjector")});
 
         m_pePreId = Hook::RegisterProcessEventPreCallback(
-                [this](auto&, UObject* context, UFunction* function, void* params) {
-                    OnProcessEventPre(context, function, params);
+                [this](auto& iterationData, UObject* context, UFunction* function, void* params) {
+                    if (OnProcessEventPre(context, function, params))
+                    {
+                        iterationData.PreventOriginalFunctionCall();
+                    }
                 },
                 {false, false, STR("ModManagerCore"), STR("SettingsMenuInjector")});
 
@@ -540,27 +569,112 @@ namespace ModManagerCore
         m_hooksInstalled = false;
     }
 
-    auto SettingsMenuInjector::OnProcessEventPre(UObject* context, UFunction* function, void* /*params*/) -> void
+    auto SettingsMenuInjector::OnProcessEventPre(UObject* context, UFunction* function, void* /*params*/) -> bool
     {
         if (!context || !function)
         {
-            return;
+            return false;
         }
 
-        // Detached UImage proxies bind UButton::OnClicked / OnHovered to Widget::RemoveFromParent.
-        // Fast pointer lookup avoids any string allocation on hot ProcessEvent traffic.
+        const FName fnName = function->GetNamePrivate();
+
+        // 1. Intercept native Settings close when pressing Gamepad Cancel (B) / ESC inside MOD content,
+        //    an open ComboBox, keybind capture, or an active ModCore Alert/Confirm dialog.
+        if (!m_views.empty())
+        {
+            static const FName btnExitName(STR("BndEvt__BPMV_ConfigView2_BTN_EXIT_K2Node_ComponentBoundEvent_0_OnButtonClickedEvent__DelegateSignature"), FNAME_Add);
+            static const FName hideName(STR("Hide"), FNAME_Add);
+            static const FName notifyVmHideName(STR("NotifyVMHide"), FNAME_Add);
+            static const FName visualHideName(STR("EVT_VisualHide"), FNAME_Add);
+
+            if (fnName == btnExitName)
+            {
+                if (auto it = m_views.find(context); it != m_views.end())
+                {
+                    it->second.explicitExitRequested = true;
+                }
+            }
+            else if (fnName == hideName || fnName == notifyVmHideName || fnName == visualHideName)
+            {
+                for (auto& [_, state] : m_views)
+                {
+                    UObject* configView = UMG::ResolveWeak(state.configView);
+                    UObject* ownerVM = UMG::ResolveWeak(state.ownerVM);
+                    if (!ownerVM && configView)
+                    {
+                        ownerVM = UMG::GetNeoUIOwnerVM(configView);
+                        if (ownerVM)
+                        {
+                            state.ownerVM = UMG::MakeWeak(ownerVM);
+                        }
+                    }
+
+                    const bool isTargetView = (configView && context == configView && (fnName == notifyVmHideName || fnName == visualHideName));
+                    const bool isTargetVM = (ownerVM && context == ownerVM && fnName == hideName);
+                    if (!isTargetView && !isTargetVM)
+                    {
+                        continue;
+                    }
+
+                    if (state.explicitExitRequested)
+                    {
+                        break;
+                    }
+
+                    UObject* pc = UMG::GetPlayerController();
+                    const bool liveInContent = state.isModTabActive && IsFocusInsideModContent(state, pc);
+                    const bool guarded = GetTickCount64() < state.cancelReturnGuardUntilTick;
+                    const bool shouldIntercept = m_hasActiveDialog || m_isCapturingKeybind || state.anyModComboOpen || state.focusInModContent || liveInContent || guarded;
+                    if (!shouldIntercept)
+                    {
+                        break;
+                    }
+
+                    const uint64_t now = GetTickCount64();
+                    state.cancelReturnGuardUntilTick = now + 260;
+
+                    if (m_hasActiveDialog)
+                    {
+                        CloseActiveDialog(false);
+                    }
+                    else if (m_isCapturingKeybind)
+                    {
+                        CancelKeybindCapture();
+                    }
+                    else if (!state.anyModComboOpen && (state.focusInModContent || liveInContent))
+                    {
+                        ReturnFocusToModTab(state, configView, L"InterceptHide");
+                    }
+
+                    if (fnName == hideName || fnName == notifyVmHideName)
+                    {
+                        RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Intercepted {} to keep Settings open\n"), fnName.ToString());
+                        return true;
+                    }
+
+                    // EVT_VisualHide fires after native C++ VM::Hide() may have already flipped internal visibility.
+                    // Mark pending restore so OnEngineTick re-opens the Settings view straight onto the MOD tab if needed.
+                    state.reopenToModTabPending = true;
+                    RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Intercepted EVT_VisualHide while in MOD content; scheduling tab restore\n"));
+                    return true;
+                }
+            }
+        }
+
+        // 2. Detached UImage proxies bind UButton::OnClicked / OnHovered to Widget::RemoveFromParent.
+        //    Fast pointer lookup avoids any string allocation on hot ProcessEvent traffic.
         if (m_proxyCallbacks.empty())
         {
-            return;
+            return false;
         }
         auto cbIt = m_proxyCallbacks.find(context);
         if (cbIt == m_proxyCallbacks.end())
         {
-            return;
+            return false;
         }
 
         static const FName removeFromParentName(STR("RemoveFromParent"), FNAME_Add);
-        if (function->GetNamePrivate() == removeFromParentName)
+        if (fnName == removeFromParentName)
         {
             // Copy callback before invoking in case callback triggers UI rebuild and mutates m_proxyCallbacks
             auto callback = cbIt->second;
@@ -569,6 +683,7 @@ namespace ModManagerCore
                 callback();
             }
         }
+        return false;
     }
 
     auto SettingsMenuInjector::OnProcessEventPost(UObject* context, UFunction* function, void* params) -> void
@@ -930,7 +1045,7 @@ namespace ModManagerCore
                 {
                     anyModTabActive = true;
                 }
-                PollActiveControls(state);
+                PollActiveControls(state, configView);
             }
 
             ++it;
@@ -945,8 +1060,63 @@ namespace ModManagerCore
     {
         if (!UMG::IsVisible(configView))
         {
+            if (state.reopenToModTabPending)
+            {
+                state.reopenToModTabPending = false;
+                state.pendingFocusModTab = true;
+                UObject* ownerVM = UMG::ResolveWeak(state.ownerVM);
+                if (!ownerVM)
+                {
+                    ownerVM = UMG::GetNeoUIOwnerVM(configView);
+                    if (ownerVM)
+                    {
+                        state.ownerVM = UMG::MakeWeak(ownerVM);
+                    }
+                }
+                if (ownerVM)
+                {
+                    UMG::CallShowVM(ownerVM);
+                }
+                return;
+            }
+
+            state.wasViewVisible = false;
             state.wasModBtnHovered = false;
+            state.wasModBtnFocused = false;
+            state.focusInModContent = false;
+            state.anyModComboOpen = false;
+            state.prevConfirmDown = false;
+            state.prevCancelDown = false;
+            state.explicitExitRequested = false;
             state.wasOrigTabHovered.fill(false);
+            state.wasOrigTabFocused.fill(false);
+            return;
+        }
+
+        state.reopenToModTabPending = false;
+        state.explicitExitRequested = false;
+
+        if (!UMG::ResolveWeak(state.ownerVM))
+        {
+            if (UObject* vm = UMG::GetNeoUIOwnerVM(configView))
+            {
+                state.ownerVM = UMG::MakeWeak(vm);
+            }
+        }
+
+        // Re-bind explicit Slate navigation after the view becomes visible, because Slate rebuilds
+        // SWidgets in child order (BTN_Others before modHitBtn) and earlier Explicit targets are null.
+        if (!state.wasViewVisible)
+        {
+            state.wasViewVisible = true;
+            UpdateGamepadNavigation(state, configView);
+        }
+
+        if (state.pendingFocusModTab)
+        {
+            state.pendingFocusModTab = false;
+            ActivateModTab(state, configView, L"CancelRestore");
+            ReturnFocusToModTab(state, configView, L"CancelRestore");
             return;
         }
 
@@ -966,39 +1136,300 @@ namespace ModManagerCore
             }
         }
 
-        // Guard 2: Edge-triggered hover detection across all 7 tabs (immune to stuck IsHovered after Alt+Tab).
+        UObject* pc = UMG::GetPlayerController();
+        const bool gamepadMode = UMG::IsGamepadMode(configView);
+
+        // Guard 2: Edge-triggered hover & gamepad/keyboard focus detection across all 7 tabs.
         bool nowModHovered = false;
+        bool nowModFocused = false;
         if (UObject* hitBtn = UMG::ResolveWeak(state.modHitBtn))
         {
             nowModHovered = UMG::IsHovered(hitBtn);
+            nowModFocused = UMG::HasAnyUserFocus(hitBtn);
         }
         const bool modHoverEntered = nowModHovered && !state.wasModBtnHovered;
+        const bool modFocusEntered = nowModFocused && !state.wasModBtnFocused;
         state.wasModBtnHovered = nowModHovered;
+        state.wasModBtnFocused = nowModFocused;
+
+        // Keep native gamepad focus border (JHGPCBtn_ActiveBG) in sync with focus state.
+        if (UObject* visualTab = UMG::ResolveWeak(state.visualTabBtn))
+        {
+            if (UObject* gpActive = UMG::GetObjectProp(visualTab, L"JHGPCBtn_ActiveBG"))
+            {
+                UMG::SetVisibility(gpActive, (gamepadMode && nowModFocused) ? UMG::VIS_HIT_TEST_INVISIBLE : UMG::VIS_COLLAPSED);
+            }
+        }
 
         UObject* newlyHoveredOrigBtn = nullptr;
+        UObject* newlyFocusedOrigBtn = nullptr;
         for (size_t i = 0; i < ORIGINAL_TAB_FIELDS.size(); ++i)
         {
             UObject* origBtn = UMG::GetObjectProp(configView, ORIGINAL_TAB_FIELDS[i]);
             UObject* innerBtn = origBtn ? UMG::GetObjectProp(origBtn, L"BTN_Normal") : nullptr;
             const bool nowHovered = innerBtn ? UMG::IsHovered(innerBtn) : false;
+            const bool nowFocused = origBtn ? UMG::HasFocusOrFocusedDescendants(origBtn, pc) : false;
             if (nowHovered && !state.wasOrigTabHovered[i])
             {
                 newlyHoveredOrigBtn = origBtn;
             }
+            if (nowFocused && !state.wasOrigTabFocused[i])
+            {
+                newlyFocusedOrigBtn = origBtn;
+            }
             state.wasOrigTabHovered[i] = nowHovered;
+            state.wasOrigTabFocused[i] = nowFocused;
         }
 
-        if ((modHoverEntered || (nowModHovered && !newlyHoveredOrigBtn)) && !state.isModTabActive)
+        if ((modFocusEntered || modHoverEntered || (nowModFocused && !newlyFocusedOrigBtn) || (!gamepadMode && nowModHovered && !newlyHoveredOrigBtn)) && !state.isModTabActive)
         {
-            ActivateModTab(state, configView, modHoverEntered ? L"HoverEdge" : L"HoverSteady");
+            const wchar_t* reason = modFocusEntered ? L"FocusEdge" : (nowModFocused ? L"FocusSteady" : (modHoverEntered ? L"HoverEdge" : L"HoverSteady"));
+            ActivateModTab(state, configView, reason);
             return;
         }
 
-        if (newlyHoveredOrigBtn && state.isModTabActive)
+        UObject* targetOrigBtn = newlyFocusedOrigBtn ? newlyFocusedOrigBtn : newlyHoveredOrigBtn;
+        if (targetOrigBtn && state.isModTabActive)
         {
-            RestoreOriginalTab(state, configView, newlyHoveredOrigBtn, L"HoverEdge");
+            RestoreOriginalTab(state, configView, targetOrigBtn, newlyFocusedOrigBtn ? L"FocusEdge" : L"HoverEdge");
             return;
         }
+
+        // Pressing Gamepad Confirm (A) or Enter while focused on the left "MOD管理" tab enters the right-hand controls.
+        const bool confirmDown = IsGamepadConfirmDown(pc);
+        const bool confirmEdge = confirmDown && !state.prevConfirmDown;
+        state.prevConfirmDown = confirmDown;
+        state.confirmEdgeThisTick = confirmEdge;
+
+        if (confirmEdge && state.isModTabActive && nowModFocused && !m_hasActiveDialog)
+        {
+            state.confirmEdgeThisTick = false;
+            if (FocusFirstModControl(state, configView))
+            {
+                state.focusInModContent = true;
+                RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Entered MOD content (ConfirmKey)\n"));
+            }
+        }
+    }
+
+    auto SettingsMenuInjector::UpdateGamepadNavigation(InjectedViewState& state, UObject* configView) -> void
+    {
+        UObject* hitBtn = UMG::ResolveWeak(state.modHitBtn);
+        if (!hitBtn || !UMG::IsValid(configView))
+        {
+            return;
+        }
+
+        UMG::SetBoolProp(hitBtn, L"IsFocusable", true);
+
+        // Link BTN_Others (last built-in tab, whose Down rule defaults to Stop) <-> modHitBtn.
+        UObject* lastOrigTab = UMG::GetObjectProp(configView, L"BTN_Others");
+        if (!lastOrigTab)
+        {
+            for (auto it = ORIGINAL_TAB_FIELDS.rbegin(); it != ORIGINAL_TAB_FIELDS.rend(); ++it)
+            {
+                if (UObject* candidate = UMG::GetObjectProp(configView, *it))
+                {
+                    lastOrigTab = candidate;
+                    break;
+                }
+            }
+        }
+        const bool viewVisible = UMG::IsVisible(configView);
+        auto linkDownToModTab = [&](UObject* src) {
+            if (!UMG::IsValid(src))
+            {
+                return;
+            }
+            if (viewVisible)
+            {
+                UMG::SetNavigationRuleExplicit(src, UMG::NAV_DOWN, hitBtn);
+            }
+            else
+            {
+                UMG::SetNavigationRuleBase(src, UMG::NAV_DOWN, UMG::NAV_RULE_ESCAPE);
+            }
+        };
+
+        if (lastOrigTab)
+        {
+            linkDownToModTab(lastOrigTab);
+            if (UObject* gpBtn = UMG::GetObjectProp(lastOrigTab, L"BTN_ConfigTabBtn"))
+            {
+                linkDownToModTab(gpBtn);
+                if (UObject* btnMain = UMG::GetObjectProp(gpBtn, L"BtnMain"))
+                {
+                    linkDownToModTab(btnMain);
+                }
+            }
+            if (UObject* normalBtn = UMG::GetObjectProp(lastOrigTab, L"BTN_Normal"))
+            {
+                linkDownToModTab(normalBtn);
+            }
+            if (viewVisible)
+            {
+                UMG::SetNavigationRuleExplicit(hitBtn, UMG::NAV_UP, lastOrigTab);
+            }
+            else
+            {
+                UMG::SetNavigationRuleBase(hitBtn, UMG::NAV_UP, UMG::NAV_RULE_ESCAPE);
+            }
+        }
+        else
+        {
+            UMG::SetNavigationRuleBase(hitBtn, UMG::NAV_UP, UMG::NAV_RULE_ESCAPE);
+        }
+
+        UMG::SetNavigationRuleBase(hitBtn, UMG::NAV_DOWN, UMG::NAV_RULE_STOP);
+        UMG::SetNavigationRuleBase(hitBtn, UMG::NAV_LEFT, UMG::NAV_RULE_STOP);
+        // Match the 6 built-in tabs: pressing Right on the tab list does NOT enter the content pane;
+        // the user presses Gamepad Confirm (A) to enter and Gamepad Cancel (B) to return to the tab.
+        UMG::SetNavigationRuleBase(hitBtn, UMG::NAV_RIGHT, UMG::NAV_RULE_STOP);
+
+        // Configure right-hand MOD page controls to match native Config sub-pages:
+        // non-slider controls block Left/Right so only Confirm/Cancel enters and exits the content pane.
+        UObject* firstFocusable = nullptr;
+        for (const auto& ctrl : state.controls)
+        {
+            if (ctrl.type == ItemType::Info)
+            {
+                continue;
+            }
+            UObject* interactive = UMG::ResolveWeak(ctrl.interactiveWidget);
+            if (!interactive)
+            {
+                continue;
+            }
+
+            if (ctrl.type == ItemType::Keybind)
+            {
+                // Keybind rows are keyboard/mouse-only and intentionally skipped by gamepad focus navigation.
+                UMG::SetBoolProp(interactive, L"IsFocusable", false);
+                continue;
+            }
+
+            if (ctrl.type == ItemType::Button)
+            {
+                UMG::SetBoolProp(interactive, L"IsFocusable", true);
+            }
+
+            if (ctrl.type != ItemType::Slider)
+            {
+                UMG::SetNavigationRuleBase(interactive, UMG::NAV_LEFT, UMG::NAV_RULE_STOP);
+                UMG::SetNavigationRuleBase(interactive, UMG::NAV_RIGHT, UMG::NAV_RULE_STOP);
+            }
+
+            if (!firstFocusable && !ctrl.sectionCollapsed && UMG::IsVisible(interactive))
+            {
+                firstFocusable = interactive;
+            }
+        }
+
+        if (UObject* modRevert = UMG::ResolveWeak(state.modRevertBtn))
+        {
+            if (UObject* innerRevert = GetInnerButton(modRevert))
+            {
+                UMG::SetBoolProp(innerRevert, L"IsFocusable", true);
+                UMG::SetNavigationRuleBase(innerRevert, UMG::NAV_LEFT, UMG::NAV_RULE_STOP);
+                UMG::SetNavigationRuleBase(innerRevert, UMG::NAV_DOWN, UMG::NAV_RULE_STOP);
+                UMG::SetNavigationRuleBase(innerRevert, UMG::NAV_RIGHT, UMG::NAV_RULE_STOP);
+            }
+        }
+
+        if (viewVisible)
+        {
+            RC::Output::send<RC::LogLevel::Normal>(
+                    STR("[ModManagerCore] Gamepad navigation wired (lastOrigTab={}, firstControl={})\n"),
+                    lastOrigTab != nullptr ? L"ok" : L"null",
+                    firstFocusable != nullptr ? L"ok" : L"null");
+        }
+    }
+
+    auto SettingsMenuInjector::IsFocusInsideModContent(const InjectedViewState& state, UObject* playerController) const -> bool
+    {
+        if (UObject* modPage = UMG::ResolveWeak(state.modPageRoot))
+        {
+            if (UMG::HasFocusOrFocusedDescendants(modPage, playerController))
+            {
+                return true;
+            }
+        }
+        if (UObject* modRevert = UMG::ResolveWeak(state.modRevertBtn))
+        {
+            if (UMG::HasFocusOrFocusedDescendants(modRevert, playerController))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    auto SettingsMenuInjector::ReturnFocusToModTab(InjectedViewState& state, UObject* configView, const wchar_t* reason) -> bool
+    {
+        UObject* hitBtn = UMG::ResolveWeak(state.modHitBtn);
+        UObject* pc = UMG::GetPlayerController();
+        if (!hitBtn || !pc)
+        {
+            return false;
+        }
+        const bool ok = UMG::SetUserFocus(hitBtn, pc);
+        state.focusInModContent = false;
+        state.cancelReturnGuardUntilTick = GetTickCount64() + 260;
+
+        // Clear active row highlight on right-hand controls immediately
+        for (auto& ctrl : state.controls)
+        {
+            if (ctrl.lastFocused)
+            {
+                ctrl.lastFocused = false;
+                if (UObject* row = UMG::ResolveWeak(ctrl.rowWidget))
+                {
+                    if (UObject* imgActive = UMG::GetObjectProp(row, L"IMG_Active"))
+                    {
+                        UMG::SetVisibility(imgActive, UMG::VIS_COLLAPSED);
+                    }
+                }
+            }
+        }
+        if (UMG::IsValid(configView))
+        {
+            if (UObject* scrollBox = UMG::GetObjectProp(configView, L"SB_Global"))
+            {
+                UMG::SetScrollOffset(scrollBox, 0.0f);
+            }
+        }
+        RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Returned focus to MOD tab ({})\n"), reason ? reason : L"unknown");
+        return ok;
+    }
+
+    auto SettingsMenuInjector::FocusFirstModControl(InjectedViewState& state, UObject* configView) -> bool
+    {
+        UObject* pc = UMG::GetPlayerController();
+        UObject* scrollBox = UMG::GetObjectProp(configView, L"SB_Global");
+        for (const auto& ctrl : state.controls)
+        {
+            if (ctrl.type == ItemType::Info || ctrl.type == ItemType::Keybind || ctrl.sectionCollapsed)
+            {
+                continue;
+            }
+            UObject* interactive = UMG::ResolveWeak(ctrl.interactiveWidget);
+            if (!interactive || !UMG::IsVisible(interactive))
+            {
+                continue;
+            }
+            if (UMG::SetUserFocus(interactive, pc))
+            {
+                if (scrollBox)
+                {
+                    if (UObject* row = UMG::ResolveWeak(ctrl.rowWidget))
+                    {
+                        UMG::ScrollWidgetIntoView(scrollBox, row);
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
     }
 
     auto SettingsMenuInjector::LoadModTabIcon(UObject* worldContext) -> UObject*
@@ -1128,6 +1559,9 @@ namespace ModManagerCore
             UMG::SetVisibility(modRevert, UMG::VIS_VISIBLE);
         }
 
+        // Now that modPage is the active page of CT_Contents, refresh Right navigation to its first control.
+        UpdateGamepadNavigation(state, configView);
+
         RC::Output::send<RC::LogLevel::Normal>(STR("[ModManagerCore] Activated MOD tab ({})\n"), reason ? reason : L"unknown");
     }
 
@@ -1158,7 +1592,8 @@ namespace ModManagerCore
                                                UObject* owner,
                                                std::vector<FWeakObjectPtr>& proxyBucket,
                                                std::function<void()> callback,
-                                               bool clearExisting) -> bool
+                                               bool clearExisting,
+                                               bool allowFocus) -> bool
     {
         if (!UMG::IsValid(uButton) || !UMG::IsValid(owner))
         {
@@ -1175,7 +1610,7 @@ namespace ModManagerCore
         {
             UMG::SetVisibility(uButton, UMG::VIS_VISIBLE);
             UMG::SetIsEnabled(uButton, true);
-            UMG::SetBoolProp(uButton, L"IsFocusable", false);
+            UMG::SetBoolProp(uButton, L"IsFocusable", allowFocus);
             UMG::ClearMulticastDelegate(uButton, delegateName);
         }
 
@@ -1310,11 +1745,20 @@ namespace ModManagerCore
                         {
                             if (auto viewIt = m_views.find(view); viewIt != m_views.end())
                             {
-                                ActivateModTab(viewIt->second, view, L"OnClicked");
+                                auto& st = viewIt->second;
+                                const bool wasActive = st.isModTabActive;
+                                ActivateModTab(st, view, L"OnClicked");
+                                UObject* btn = UMG::ResolveWeak(st.modHitBtn);
+                                if (wasActive || UMG::IsGamepadMode(view) || (btn && UMG::HasAnyUserFocus(btn)))
+                                {
+                                    FocusFirstModControl(st, view);
+                                }
                             }
                         }
                     },
                     true);
+            // Allow gamepad D-Pad/stick navigation to focus this tab button.
+            UMG::SetBoolProp(hitBtn, L"IsFocusable", true);
         }
 
         if (UObject* tabSlot = UMG::AddChildToVerticalBox(tabBox, tabOverlay))
@@ -1622,6 +2066,7 @@ namespace ModManagerCore
                         ctrl.interactiveWidget = UMG::MakeWeak(cb);
                         ctrl.options = def.options;
                         ctrl.lastComboIndex = selectedIdx;
+                        ctrl.sectionCollapsed = sec.collapsed;
                         state.controls.push_back(std::move(ctrl));
                     }
                     else if (def.type == ItemType::Slider)
@@ -1706,7 +2151,8 @@ namespace ModManagerCore
                                         const double now = cur ? SettingToDouble(*cur, lo) : lo;
                                         ConfigStore::Instance().SetValue(modIdCopy, keyCopy, now - stepVal, true, true);
                                     },
-                                    true);
+                                    true,
+                                    false);
                             UMG::SetIsEnabled(btnMinus, itemState.enabled);
                         }
                         if (btnPlus)
@@ -1721,7 +2167,8 @@ namespace ModManagerCore
                                         const double now = cur ? SettingToDouble(*cur, lo) : lo;
                                         ConfigStore::Instance().SetValue(modIdCopy, keyCopy, now + stepVal, true, true);
                                     },
-                                    true);
+                                    true,
+                                    false);
                             UMG::SetIsEnabled(btnPlus, itemState.enabled);
                         }
 
@@ -1738,6 +2185,7 @@ namespace ModManagerCore
                         ctrl.integerOnly = def.integerOnly;
                         ctrl.suffix = def.suffix;
                         ctrl.lastSliderNorm = norm;
+                        ctrl.sectionCollapsed = sec.collapsed;
                         state.controls.push_back(std::move(ctrl));
                     }
                     else if (def.type == ItemType::Button)
@@ -1820,6 +2268,7 @@ namespace ModManagerCore
                         ctrl.type = ItemType::Button;
                         ctrl.rowWidget = UMG::MakeWeak(btn);
                         ctrl.interactiveWidget = UMG::MakeWeak(GetInnerButton(btn));
+                        ctrl.sectionCollapsed = sec.collapsed;
                         state.controls.push_back(std::move(ctrl));
                     }
                     else if (def.type == ItemType::Keybind)
@@ -1902,7 +2351,8 @@ namespace ModManagerCore
                                         StartKeybindCapture(modIdCopy, keyCopy);
                                     }
                                 },
-                                true);
+                                true,
+                                false);
                         UMG::SetIsEnabled(hitBtn, itemState.enabled);
 
                         UMG::SetSizeBoxOverrides(sizeBox, 701.0f, 46.0f);
@@ -1927,6 +2377,7 @@ namespace ModManagerCore
                         ctrl.lastKeybindValue = curKey;
                         ctrl.lastKeybindEnabled = itemState.enabled;
                         ctrl.lastKeybindHovered = false;
+                        ctrl.sectionCollapsed = sec.collapsed;
 
                         ApplyKeybindVisualState(ctrl, itemState.enabled, curKey, isEditing, false);
                         state.controls.push_back(std::move(ctrl));
@@ -1953,11 +2404,14 @@ namespace ModManagerCore
                         ctrl.type = ItemType::Info;
                         ctrl.rowWidget = UMG::MakeWeak(row);
                         ctrl.valueTextWidget = UMG::MakeWeak(row);
+                        ctrl.sectionCollapsed = sec.collapsed;
                         state.controls.push_back(std::move(ctrl));
                     }
                 }
             }
         }
+
+        UpdateGamepadNavigation(state, configView);
     }
 
     auto SettingsMenuInjector::SyncValuesToWidgets(InjectedViewState& state) -> void
@@ -2073,10 +2527,19 @@ namespace ModManagerCore
                 }
             }
         }
+
+        if (UObject* configView = UMG::ResolveWeak(state.configView))
+        {
+            UpdateGamepadNavigation(state, configView);
+        }
     }
 
-    auto SettingsMenuInjector::PollActiveControls(InjectedViewState& state) -> void
+    auto SettingsMenuInjector::PollActiveControls(InjectedViewState& state, UObject* configView) -> void
     {
+        UObject* pc = UMG::GetPlayerController();
+        UObject* scrollBox = UMG::GetObjectProp(configView, L"SB_Global");
+        bool anyComboOpen = false;
+
         for (auto& ctrl : state.controls)
         {
             if (ctrl.type == ItemType::Toggle || ctrl.type == ItemType::Select)
@@ -2085,6 +2548,26 @@ namespace ModManagerCore
                 if (!cb)
                 {
                     continue;
+                }
+                if (UMG::ComboIsOpen(cb))
+                {
+                    anyComboOpen = true;
+                }
+                const bool focused = UMG::HasAnyUserFocus(cb);
+                if (focused != ctrl.lastFocused)
+                {
+                    ctrl.lastFocused = focused;
+                    if (UObject* row = UMG::ResolveWeak(ctrl.rowWidget))
+                    {
+                        if (UObject* imgActive = UMG::GetObjectProp(row, L"IMG_Active"))
+                        {
+                            UMG::SetVisibility(imgActive, focused ? UMG::VIS_HIT_TEST_INVISIBLE : UMG::VIS_COLLAPSED);
+                        }
+                        if (focused && scrollBox)
+                        {
+                            UMG::ScrollWidgetIntoView(scrollBox, row);
+                        }
+                    }
                 }
                 const int32_t currentIdx = UMG::ComboGetSelectedIndex(cb);
                 if (currentIdx >= 0 && currentIdx != ctrl.lastComboIndex)
@@ -2106,6 +2589,22 @@ namespace ModManagerCore
                 if (!slider)
                 {
                     continue;
+                }
+                const bool focused = UMG::HasAnyUserFocus(slider);
+                if (focused != ctrl.lastFocused)
+                {
+                    ctrl.lastFocused = focused;
+                    if (UObject* row = UMG::ResolveWeak(ctrl.rowWidget))
+                    {
+                        if (UObject* imgActive = UMG::GetObjectProp(row, L"IMG_Active"))
+                        {
+                            UMG::SetVisibility(imgActive, focused ? UMG::VIS_HIT_TEST_INVISIBLE : UMG::VIS_COLLAPSED);
+                        }
+                        if (focused && scrollBox)
+                        {
+                            UMG::ScrollWidgetIntoView(scrollBox, row);
+                        }
+                    }
                 }
                 const float currentNorm = std::clamp(UMG::SliderGetValue(slider, ctrl.lastSliderNorm), 0.0f, 1.0f);
                 if (std::abs(currentNorm - ctrl.lastSliderNorm) > 1e-4f)
@@ -2132,6 +2631,31 @@ namespace ModManagerCore
                     }
                 }
             }
+            else if (ctrl.type == ItemType::Button)
+            {
+                UObject* innerBtn = UMG::ResolveWeak(ctrl.interactiveWidget);
+                if (!innerBtn)
+                {
+                    continue;
+                }
+                const bool focused = UMG::HasAnyUserFocus(innerBtn);
+                if (focused != ctrl.lastFocused)
+                {
+                    ctrl.lastFocused = focused;
+                    if (focused && scrollBox)
+                    {
+                        if (UObject* row = UMG::ResolveWeak(ctrl.rowWidget))
+                        {
+                            UMG::ScrollWidgetIntoView(scrollBox, row);
+                        }
+                    }
+                }
+                if (focused && state.confirmEdgeThisTick && !m_hasActiveDialog)
+                {
+                    state.confirmEdgeThisTick = false;
+                    ConfigStore::Instance().TriggerButtonClick(ctrl.modId, ctrl.key);
+                }
+            }
             else if (ctrl.type == ItemType::Keybind)
             {
                 UObject* hitBtn = UMG::ResolveWeak(ctrl.interactiveWidget);
@@ -2146,6 +2670,34 @@ namespace ModManagerCore
                     const bool isEditing = m_isCapturingKeybind && m_captureModId == ctrl.modId && m_captureKey == ctrl.key;
                     ApplyKeybindVisualState(ctrl, ctrl.lastKeybindEnabled, ctrl.lastKeybindValue, isEditing, hovered);
                 }
+            }
+        }
+
+        // Track whether focus is inside right-hand MOD controls and handle Gamepad Cancel (B) / ESC to return to MOD tab.
+        const bool wasComboOpen = state.anyModComboOpen;
+        state.anyModComboOpen = anyComboOpen;
+        const bool inContent = IsFocusInsideModContent(state, pc);
+        state.focusInModContent = inContent;
+
+        const bool cancelDown = IsGamepadCancelDown(pc);
+        const bool cancelEdge = cancelDown && !state.prevCancelDown;
+        state.prevCancelDown = cancelDown;
+
+        if (cancelEdge && !m_hasActiveDialog)
+        {
+            if (m_isCapturingKeybind)
+            {
+                state.cancelReturnGuardUntilTick = GetTickCount64() + 260;
+                CancelKeybindCapture();
+            }
+            else if (anyComboOpen || wasComboOpen)
+            {
+                // Let Slate close the open ComboBox dropdown without leaving the right-hand pane or closing Settings.
+                state.cancelReturnGuardUntilTick = GetTickCount64() + 260;
+            }
+            else if (inContent)
+            {
+                ReturnFocusToModTab(state, configView, L"CancelKey");
             }
         }
     }
@@ -2458,12 +3010,15 @@ namespace ModManagerCore
         dlgState.options = std::move(options);
 
         // Configure Confirm button (BTN_1)
+        UObject* innerBtn1 = nullptr;
+        UObject* innerBtn2 = nullptr;
         if (UObject* btn1 = UMG::GetObjectProp(dialog, L"BTN_1"))
         {
             UMG::SetVisibility(btn1, UMG::VIS_VISIBLE);
             UMG::CallUpdateTitle(btn1, Utf8::ToWide(dlgState.options.confirmText));
             if (UObject* inner = GetInnerButton(btn1))
             {
+                innerBtn1 = inner;
                 BindButtonProxy(
                         inner,
                         L"OnClicked",
@@ -2471,6 +3026,7 @@ namespace ModManagerCore
                         dlgState.proxyObjects,
                         [this]() { CloseActiveDialog(true); },
                         true);
+                UMG::SetBoolProp(inner, L"IsFocusable", true);
             }
         }
 
@@ -2483,6 +3039,7 @@ namespace ModManagerCore
                 UMG::CallUpdateTitle(btn2, Utf8::ToWide(dlgState.options.cancelText));
                 if (UObject* inner = GetInnerButton(btn2))
                 {
+                    innerBtn2 = inner;
                     BindButtonProxy(
                             inner,
                             L"OnClicked",
@@ -2490,12 +3047,19 @@ namespace ModManagerCore
                             dlgState.proxyObjects,
                             [this]() { CloseActiveDialog(false); },
                             true);
+                    UMG::SetBoolProp(inner, L"IsFocusable", true);
                 }
             }
             else
             {
                 UMG::SetVisibility(btn2, UMG::VIS_COLLAPSED);
             }
+        }
+
+        if (innerBtn1 && innerBtn2)
+        {
+            UMG::SetNavigationRuleExplicit(innerBtn1, UMG::NAV_RIGHT, innerBtn2);
+            UMG::SetNavigationRuleExplicit(innerBtn2, UMG::NAV_LEFT, innerBtn1);
         }
 
         // Preserve mouse cursor state cleanly when invoked from either Settings UI or gameplay
@@ -2507,10 +3071,18 @@ namespace ModManagerCore
             UMG::SetInputModeGameAndUI(pc, dialog);
         }
 
+        dlgState.confirmBtn = UMG::MakeWeak(innerBtn1);
+        dlgState.cancelBtn = UMG::MakeWeak(innerBtn2);
+
         UMG::AddToViewport(dialog, 200);
+        if (innerBtn1)
+        {
+            UMG::SetUserFocus(innerBtn1, pc);
+        }
         m_activeDialog = std::move(dlgState);
         m_hasActiveDialog = true;
-        m_prevDialogEscDown = Keybinds::IsVkDown(VK_ESCAPE);
+        m_prevDialogEscDown = IsGamepadCancelDown(pc);
+        m_prevDialogConfirmDown = IsGamepadConfirmDown(pc);
     }
 
     auto SettingsMenuInjector::CloseActiveDialog(bool confirmed) -> void
@@ -2541,6 +3113,10 @@ namespace ModManagerCore
         }
 
         m_hotkeyCooldownUntilTick = GetTickCount64() + 250;
+        for (auto& [_, viewState] : m_views)
+        {
+            viewState.cancelReturnGuardUntilTick = GetTickCount64() + 260;
+        }
 
         if (confirmed)
         {
@@ -2590,12 +3166,24 @@ namespace ModManagerCore
             return;
         }
 
-        const bool escDown = Keybinds::IsGameWindowForeground() && Keybinds::IsVkDown(VK_ESCAPE);
-        const bool escEdge = escDown && !m_prevDialogEscDown;
-        m_prevDialogEscDown = escDown;
-        if (escEdge)
+        UObject* pc = UMG::GetPlayerController();
+        const bool cancelDown = IsGamepadCancelDown(pc);
+        const bool cancelEdge = cancelDown && !m_prevDialogEscDown;
+        m_prevDialogEscDown = cancelDown;
+        if (cancelEdge)
         {
             CloseActiveDialog(false);
+            return;
+        }
+
+        const bool confirmDown = IsGamepadConfirmDown(pc);
+        const bool confirmEdge = confirmDown && !m_prevDialogConfirmDown;
+        m_prevDialogConfirmDown = confirmDown;
+        if (confirmEdge)
+        {
+            UObject* cancelBtn = UMG::ResolveWeak(m_activeDialog.cancelBtn);
+            const bool onCancel = cancelBtn && UMG::HasAnyUserFocus(cancelBtn);
+            CloseActiveDialog(!onCancel);
         }
     }
 } // namespace ModManagerCore

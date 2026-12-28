@@ -27,6 +27,19 @@ namespace ModManagerCore::UMG
     constexpr uint8_t ALIGN_LEFT = 1;
     constexpr uint8_t ALIGN_CENTER = 2;
 
+    // EUINavigation / EUINavigationRule in UE 4.26
+    constexpr uint8_t NAV_LEFT = 0;
+    constexpr uint8_t NAV_RIGHT = 1;
+    constexpr uint8_t NAV_UP = 2;
+    constexpr uint8_t NAV_DOWN = 3;
+    constexpr uint8_t NAV_NEXT = 4;
+    constexpr uint8_t NAV_PREVIOUS = 5;
+
+    constexpr uint8_t NAV_RULE_ESCAPE = 0;
+    constexpr uint8_t NAV_RULE_EXPLICIT = 1;
+    constexpr uint8_t NAV_RULE_WRAP = 2;
+    constexpr uint8_t NAV_RULE_STOP = 3;
+
     auto IsValid(RC::Unreal::UObject* obj) -> bool;
     auto MakeWeak(RC::Unreal::UObject* obj) -> RC::Unreal::FWeakObjectPtr;
     auto ResolveWeak(const RC::Unreal::FWeakObjectPtr& weak) -> RC::Unreal::UObject*;
@@ -59,6 +72,17 @@ namespace ModManagerCore::UMG
     auto SetIsEnabled(RC::Unreal::UObject* widget, bool enabled) -> bool;
     auto IsHovered(RC::Unreal::UObject* widget) -> bool;
     auto IsVisible(RC::Unreal::UObject* widget) -> bool;
+    auto HasAnyUserFocus(RC::Unreal::UObject* widget) -> bool;
+    auto HasUserFocusedDescendants(RC::Unreal::UObject* widget, RC::Unreal::UObject* playerController) -> bool;
+    auto HasFocusOrFocusedDescendants(RC::Unreal::UObject* widget, RC::Unreal::UObject* playerController) -> bool;
+    auto SetUserFocus(RC::Unreal::UObject* widget, RC::Unreal::UObject* playerController) -> bool;
+    auto SetNavigationRuleBase(RC::Unreal::UObject* widget, uint8_t direction, uint8_t rule) -> bool;
+    auto SetNavigationRuleExplicit(RC::Unreal::UObject* widget, uint8_t direction, RC::Unreal::UObject* targetWidget) -> bool;
+    auto IsGamepadMode(RC::Unreal::UObject* neoUIWidget) -> bool;
+    auto IsInputKeyDown(RC::Unreal::UObject* playerController, std::wstring_view keyName) -> bool;
+    auto ScrollWidgetIntoView(RC::Unreal::UObject* scrollBox, RC::Unreal::UObject* widget) -> bool;
+    auto GetNeoUIOwnerVM(RC::Unreal::UObject* neoUIView) -> RC::Unreal::UObject*;
+    auto CallShowVM(RC::Unreal::UObject* vm) -> bool;
 
     auto AddChild(RC::Unreal::UObject* panel, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
     auto AddChildToCanvas(RC::Unreal::UObject* canvasPanel, RC::Unreal::UObject* child) -> RC::Unreal::UObject*;
@@ -96,6 +120,7 @@ namespace ModManagerCore::UMG
     auto ComboAddOption(RC::Unreal::UObject* combo, std::wstring_view option) -> bool;
     auto ComboSetSelectedIndex(RC::Unreal::UObject* combo, int32_t index) -> bool;
     auto ComboGetSelectedIndex(RC::Unreal::UObject* combo) -> int32_t;
+    auto ComboIsOpen(RC::Unreal::UObject* combo) -> bool;
 
     // Slider helpers
     auto SliderSetValue(RC::Unreal::UObject* slider, float value) -> bool;

@@ -51,18 +51,33 @@ namespace ModManagerCore
             std::string lastKeybindValue{};
             bool lastKeybindEnabled{true};
             bool lastKeybindHovered{false};
+            bool lastFocused{false};
+            bool sectionCollapsed{false};
         };
 
         struct InjectedViewState
         {
             RC::Unreal::FWeakObjectPtr configView{};
+            RC::Unreal::FWeakObjectPtr ownerVM{};
             RC::Unreal::FWeakObjectPtr visualTabBtn{};
             RC::Unreal::FWeakObjectPtr modHitBtn{};
             RC::Unreal::FWeakObjectPtr modPageRoot{};
             RC::Unreal::FWeakObjectPtr modRevertBtn{};
             bool isModTabActive{false};
+            bool wasViewVisible{false};
             bool wasModBtnHovered{false};
+            bool wasModBtnFocused{false};
+            bool focusInModContent{false};
+            bool anyModComboOpen{false};
+            bool prevConfirmDown{false};
+            bool confirmEdgeThisTick{false};
+            bool prevCancelDown{false};
+            bool explicitExitRequested{false};
+            bool reopenToModTabPending{false};
+            bool pendingFocusModTab{false};
+            uint64_t cancelReturnGuardUntilTick{0};
             std::array<bool, 6> wasOrigTabHovered{false, false, false, false, false, false};
+            std::array<bool, 6> wasOrigTabFocused{false, false, false, false, false, false};
             uint64_t builtStructureVersion{0};
             uint64_t syncedValueVersion{0};
 
@@ -83,13 +98,15 @@ namespace ModManagerCore
         struct ActiveDialogState
         {
             RC::Unreal::FWeakObjectPtr dialogWidget{};
+            RC::Unreal::FWeakObjectPtr confirmBtn{};
+            RC::Unreal::FWeakObjectPtr cancelBtn{};
             std::vector<RC::Unreal::FWeakObjectPtr> proxyObjects{};
             bool restoreCursorOnClose{false};
             ConfirmOptions options{};
         };
 
         auto OnEngineTick() -> void;
-        auto OnProcessEventPre(RC::Unreal::UObject* context, RC::Unreal::UFunction* function, void* params) -> void;
+        auto OnProcessEventPre(RC::Unreal::UObject* context, RC::Unreal::UFunction* function, void* params) -> bool;
         auto OnProcessEventPost(RC::Unreal::UObject* context, RC::Unreal::UFunction* function, void* params) -> void;
 
         auto ProcessUiCommands() -> void;
@@ -100,8 +117,12 @@ namespace ModManagerCore
         auto InjectIntoConfigView(RC::Unreal::UObject* configView) -> InjectedViewState*;
         auto RebuildModPage(InjectedViewState& state, RC::Unreal::UObject* configView, RC::Unreal::UObject* playerController) -> void;
         auto SyncValuesToWidgets(InjectedViewState& state) -> void;
-        auto PollActiveControls(InjectedViewState& state) -> void;
+        auto PollActiveControls(InjectedViewState& state, RC::Unreal::UObject* configView) -> void;
         auto ReconcileTabFocusState(InjectedViewState& state, RC::Unreal::UObject* configView) -> void;
+        auto UpdateGamepadNavigation(InjectedViewState& state, RC::Unreal::UObject* configView) -> void;
+        auto FocusFirstModControl(InjectedViewState& state, RC::Unreal::UObject* configView) -> bool;
+        auto ReturnFocusToModTab(InjectedViewState& state, RC::Unreal::UObject* configView, const wchar_t* reason) -> bool;
+        auto IsFocusInsideModContent(const InjectedViewState& state, RC::Unreal::UObject* playerController) const -> bool;
 
         auto StartKeybindCapture(const std::string& modId, const std::string& key) -> void;
         auto CancelKeybindCapture() -> void;
@@ -119,7 +140,8 @@ namespace ModManagerCore
                              RC::Unreal::UObject* owner,
                              std::vector<RC::Unreal::FWeakObjectPtr>& proxyBucket,
                              std::function<void()> callback,
-                             bool clearExisting) -> bool;
+                             bool clearExisting,
+                             bool allowFocus = true) -> bool;
 
         auto ClearProxyBucket(std::vector<RC::Unreal::FWeakObjectPtr>& bucket) -> void;
         auto ClearViewProxies(InjectedViewState& state) -> void;
@@ -165,6 +187,7 @@ namespace ModManagerCore
         bool m_hasActiveDialog{false};
         ActiveDialogState m_activeDialog{};
         bool m_prevDialogEscDown{false};
+        bool m_prevDialogConfirmDown{false};
 
         // Pending default colors for queued Notify / Announce messages + reusable inline rich-text containers
         std::deque<PendingTextColor> m_pendingNotifyColors{};
