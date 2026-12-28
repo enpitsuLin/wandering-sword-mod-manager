@@ -26,6 +26,7 @@ local config = {
 local state = {
     roundActive = false,
     reeledThisRound = false,
+    reelingAnim = false,
     castPending = false,
     castTicket = 0,
     lastStateLog = nil,
@@ -104,6 +105,12 @@ end
 
 local function probeButton(comp)
     if not isValid(comp) then
+        return false, false
+    end
+    local okCompVis, compVis = pcall(function()
+        return comp:IsVisible()
+    end)
+    if okCompVis and compVis == false then
         return false, false
     end
     local okBtn, btn = pcall(function()
@@ -314,7 +321,7 @@ local function reelNow(reason)
 end
 
 local function scheduleCast(reason)
-    if state.castPending or state.roundActive then
+    if state.castPending or state.roundActive or state.reelingAnim then
         return
     end
     state.castPending = true
@@ -328,7 +335,7 @@ local function scheduleCast(reason)
                 return
             end
             state.castPending = false
-            if not config.enabled or not config.autoCast or state.roundActive then
+            if not config.enabled or not config.autoCast or state.roundActive or state.reelingAnim then
                 return
             end
 
@@ -361,6 +368,7 @@ local function resetSession()
     state.castTicket = state.castTicket + 1
     state.roundActive = false
     state.reeledThisRound = false
+    state.reelingAnim = false
     state.castPending = false
     state.currentPoolId = nil
     state.staminaBlocked = false
@@ -390,6 +398,7 @@ local function installHooks()
             clearHookFlag()
             state.roundActive = true
             state.reeledThisRound = false
+            state.reelingAnim = false
             state.castPending = false
             log("event: HandleShuaiGan")
         end)
@@ -397,6 +406,9 @@ local function installHooks()
     pcall(function()
         RegisterHook("/Script/JH.JHNeoUIFishingView:HandleShouGan", function()
             state.reeledThisRound = true
+            state.reelingAnim = true
+            state.castTicket = state.castTicket + 1
+            state.castPending = false
             log("event: HandleShouGan")
         end)
     end)
@@ -408,9 +420,31 @@ local function installHooks()
     end)
     pcall(function()
         RegisterHook("/Script/JH.JHNeoUIOpenFishingAction:HandleUIConfirm", function()
+            -- Keep reelingAnim = true until JHWMS_FishingManager:GotoDefault fires after
+            -- the reel-in Flipbook finishes; casting earlier overlaps Flipbooks and crashes
+            -- UAsyncTaskPlayFlipbook::OnFlipbookPlayFinish when CloseByQuest destroys Hero_obj.
+            state.reeledThisRound = true
+            state.reelingAnim = true
+            state.castTicket = state.castTicket + 1
+            state.castPending = false
+            log("event: HandleUIConfirm (waiting for GotoDefault)")
+        end)
+    end)
+    pcall(function()
+        RegisterHook("/Script/JH.JHWMS_FishingManager:GotoDefault", function()
+        end, function()
             state.roundActive = false
             state.reeledThisRound = false
-            log("event: HandleUIConfirm")
+            state.reelingAnim = false
+            log("event: GotoDefault")
+        end)
+    end)
+    pcall(function()
+        RegisterHook("/Script/JH.JHWMS_FishingManager:GotoShouGan", function()
+        end, function()
+            state.roundActive = true
+            state.reelingAnim = false
+            log("event: GotoShouGan")
         end)
     end)
     pcall(function()
@@ -435,11 +469,12 @@ local function pollTick()
 
         local visible, enabled = probeButton(view.Btn_ShuaiGan)
         local summary = string.format(
-            "open shuai=%s/%s round=%s reeled=%s pending=%s blocked=%s",
+            "open shuai=%s/%s round=%s reeled=%s reeling=%s pending=%s blocked=%s",
             tostring(visible),
             tostring(enabled),
             tostring(state.roundActive),
             tostring(state.reeledThisRound),
+            tostring(state.reelingAnim),
             tostring(state.castPending),
             tostring(state.staminaBlocked)
         )
@@ -452,13 +487,13 @@ local function pollTick()
             return
         end
 
-        if state.roundActive and not state.reeledThisRound and isFishHooked() then
+        if state.roundActive and not state.reeledThisRound and not state.reelingAnim and isFishHooked() then
             log("fish bite detected (zhongyu)")
             reelNow("zhongyu")
             return
         end
 
-        if config.autoCast and visible and enabled and not state.roundActive and not state.castPending then
+        if config.autoCast and visible and enabled and not state.roundActive and not state.reelingAnim and not state.castPending then
             if canAffordCast() then
                 scheduleCast("ready")
             end
