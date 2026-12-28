@@ -70,6 +70,9 @@ local state = {
     hooksInstalled = false,
     frameLoopRunning = false,
     usingEngineTick = false,
+    frameHeartbeat = 0,
+    lastWatchdogHeartbeat = -1,
+    fallbackLoopStarted = false,
     lastClock = nil,
     rescanAccum = 0.0,
     needsRescan = true,
@@ -1406,6 +1409,8 @@ local function computeFrameDelta(world)
 end
 
 local function updateOverlayFrame()
+    state.frameHeartbeat = state.frameHeartbeat + 1
+
     if not config.enabled then
         hideAllMarkers()
         updateMenuStatusInfo(0)
@@ -1638,53 +1643,70 @@ local function updateOverlayFrame()
     end
 end
 
+local function runFrameStep()
+    local ok, err = pcall(updateOverlayFrame)
+    if not ok then
+        log("updateOverlayFrame error: " .. tostring(err))
+    end
+end
+
+local function startFallbackAsyncLoop(reason)
+    if state.fallbackLoopStarted then
+        return
+    end
+    state.fallbackLoopStarted = true
+    state.usingEngineTick = false
+    log("starting 16ms LoopAsync fallback (" .. tostring(reason) .. ")")
+
+    LoopAsync(16, function()
+        ExecuteInGameThread(runFrameStep)
+        return false
+    end)
+end
+
 local function startUpdateLoop()
     if state.frameLoopRunning then
         return
     end
     state.frameLoopRunning = true
 
-    -- Prefer per-frame EngineTick synchronization for silky 60~144fps frame-locked updates
-    if type(ExecuteInGameThreadAfterFrames) == "function" then
-        local function scheduleNextFrame()
-            local okSched = pcall(ExecuteInGameThreadAfterFrames, 1, function()
-                local ok, err = pcall(updateOverlayFrame)
-                if not ok then
-                    log("updateOverlayFrame error: " .. tostring(err))
+    -- Prefer UE4SS native single-allocation per-frame EngineTick loop (zero coroutine leak)
+    if type(LoopInGameThreadAfterFrames) == "function" then
+        local okLoop, errLoop = pcall(LoopInGameThreadAfterFrames, 1, runFrameStep)
+        if okLoop then
+            state.usingEngineTick = true
+            log("started native LoopInGameThreadAfterFrames(1) loop")
+
+            -- Low-frequency watchdog: if EngineTick loop ever stalls, auto-switch to 16ms fallback
+            LoopAsync(2500, function()
+                if state.fallbackLoopStarted then
+                    return true
                 end
-                scheduleNextFrame()
+                if state.frameHeartbeat == state.lastWatchdogHeartbeat then
+                    startFallbackAsyncLoop("EngineTick watchdog stall")
+                    return true
+                end
+                state.lastWatchdogHeartbeat = state.frameHeartbeat
+                return false
             end)
-            if not okSched then
-                state.usingEngineTick = false
-                LoopAsync(16, function()
-                    ExecuteInGameThread(function()
-                        local ok, err = pcall(updateOverlayFrame)
-                        if not ok then
-                            log("updateOverlayFrame error: " .. tostring(err))
-                        end
-                    end)
-                    return false
-                end)
-            end
+            return
+        else
+            log("LoopInGameThreadAfterFrames unavailable: " .. tostring(errLoop))
         end
-        state.usingEngineTick = true
-        scheduleNextFrame()
-        log("started per-frame EngineTick update loop")
-        return
     end
 
-    -- Fallback: ~60Hz async loop
-    state.usingEngineTick = false
-    LoopAsync(16, function()
-        ExecuteInGameThread(function()
-            local ok, err = pcall(updateOverlayFrame)
-            if not ok then
-                log("updateOverlayFrame error: " .. tostring(err))
-            end
-        end)
-        return false
-    end)
-    log("started 16ms LoopAsync update loop")
+    if type(LoopInGameThreadWithDelay) == "function" then
+        local okDelay, errDelay = pcall(LoopInGameThreadWithDelay, 16, runFrameStep)
+        if okDelay then
+            state.usingEngineTick = true
+            log("started native LoopInGameThreadWithDelay(16) loop")
+            return
+        else
+            log("LoopInGameThreadWithDelay unavailable: " .. tostring(errDelay))
+        end
+    end
+
+    startFallbackAsyncLoop("no native game-thread loop")
 end
 
 local function installHooks()
@@ -1885,6 +1907,7 @@ local function registerMenu()
                             syncMenuControlStates()
                             if config.enabled then
                                 local count = rescanChests()
+                                updateOverlayFrame()
                                 if count > 0 then
                                     ModCore.UI.Notify(string.format("宝箱指引已<color=green>开启</color>（本场景剩余 <color=gold>%d</color> 个）", count))
                                 else
