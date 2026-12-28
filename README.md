@@ -23,7 +23,8 @@
 5. [`AutoSaveMod`](examples/AutoSaveMod/Scripts/main.lua)：过图自动存档（开关 + 过图金色 `Announce` 居中横幅）
 6. [`CompareFullLootMod`](examples/CompareFullLootMod/Scripts/main.lua)：切磋全掉落（全掉落开关 + `ModCore.UI.ItemAcquired`）
 7. [`SleepSoundMod`](examples/SleepSoundMod/Scripts/main.lua)：睡眠音效（开关 + 带 `%` 后缀音量滑块）
-8. [`DebugTraceMod`](examples/DebugTraceMod/Scripts/main.lua)：调试函数追踪（默认折叠 `collapsed = true` + 按需延迟挂钩）
+8. [`BattleSpeedMod`](examples/BattleSpeedMod/Scripts/main.lua)：战斗四倍速（支持 `1x → 2x → 4x` 三段循环 / `1x ↔ 4x` 直接替换，附原版水墨风格 `×4` 按钮图标）
+9. [`DebugTraceMod`](examples/DebugTraceMod/Scripts/main.lua)：调试函数追踪（默认折叠 `collapsed = true` + 按需延迟挂钩）
 
 ## 构建与安装
 
