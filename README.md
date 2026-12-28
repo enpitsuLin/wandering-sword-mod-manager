@@ -19,7 +19,7 @@
 1. [`DemoMod`](examples/DemoMod/Scripts/main.lua)：全功能 API 演示（含局部彩色 `Notify` / `Announce` / `Confirm`）
 2. [`AutoFishingMod`](examples/AutoFishingMod/Scripts/main.lua)：自动钓鱼（开关 + 带 `ms` 后缀延迟滑块）
 3. [`TownAutoHealMod`](examples/TownAutoHealMod/Scripts/main.lua)：进城自动回满（开关 + 触发条件 + 进城彩色 `Notify` 提示）
-4. [`CourierStationMod`](examples/CourierStationMod/Scripts/main.lua)：驿站快捷与免费（原版样式 `keybind` 自定义键位 + `ModCore.Table` 免费传送与原价恢复）
+4. [`FastTravelMod`](examples/FastTravelMod/Scripts/main.lua)：随地免费传送（直接替换原版大地图预览为驿站传送，支持键鼠 Tab 与手柄大地图键 + `ModCore.Table` 免费传送与原价恢复）
 5. [`AutoSaveMod`](examples/AutoSaveMod/Scripts/main.lua)：过图自动存档（开关 + 过图金色 `Announce` 居中横幅）
 6. [`CompareFullLootMod`](examples/CompareFullLootMod/Scripts/main.lua)：切磋全掉落（全掉落开关 + `ModCore.UI.ItemAcquired`）
 7. [`SleepSoundMod`](examples/SleepSoundMod/Scripts/main.lua)：睡眠音效（开关 + 带 `%` 后缀音量滑块）
