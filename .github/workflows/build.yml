@@ -18,29 +18,58 @@ jobs:
         shell: pwsh
 
     steps:
+      - name: Verify UEPSEUDO_PAT secret
+        env:
+          UEPSEUDO_PAT: ${{ secrets.UEPSEUDO_PAT }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:UEPSEUDO_PAT)) {
+            Write-Host "::error::Secret 'UEPSEUDO_PAT' is not configured. Add a GitHub Classic PAT (scope: repo) from an account in @EpicGames to Settings -> Secrets and variables -> Actions -> UEPSEUDO_PAT."
+            exit 1
+          }
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
-          token: ${{ secrets.UEPSEUDO_PAT || github.token }}
+          token: ${{ secrets.UEPSEUDO_PAT }}
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v6
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Configure CMake (Visual Studio 2022)
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v6
+        with:
+          path: build/_deps
+          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'deps/RE-UE4SS/CMakeLists.txt', '.gitmodules') }}
+          restore-keys: |
+            ${{ runner.os }}-cmake-deps-
+
+      - name: Configure CMake (Ninja + MSVC)
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake -S . -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Game__Shipping__Win64 `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DFETCHCONTENT_UPDATES_DISCONNECTED=ON
 
       - name: Build ModManagerCore (Game__Shipping__Win64)
         run: |
-          cmake --build build --config Game__Shipping__Win64 --target ModManagerCore --parallel
+          cmake --build build --target ModManagerCore
 
       - name: Package release archive
         run: |
           Compress-Archive -Path "build/stage/ModManagerCore" -DestinationPath "build/ModManagerCore-Win64-Shipping.zip" -Force
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ModManagerCore-Win64-Shipping
           path: build/ModManagerCore-Win64-Shipping.zip
