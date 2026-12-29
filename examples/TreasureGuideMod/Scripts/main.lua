@@ -32,11 +32,32 @@ local VIS_COLLAPSED = 1
 local VIS_HIT_TEST_INVISIBLE = 3
 local VIS_SELF_HIT_TEST_INVISIBLE = 4
 
+local NON_GAMEPLAY_LEVELS = {
+    [""] = true,
+    LV_NewGame = true,
+    LV_00_P = true,
+    LV_01_P = true,
+    LV_110_P = true,
+    LV_111_P = true,
+}
+
 local MAX_POOL_SIZE = 12
 local RESCAN_INTERVAL_SEC = 1.25
 local ENTER_NOTIFY_DELAY_SEC = 0.75
 local CHEST_Z_OFFSET = 86.0
 local UNITS_PER_METER = 100.0
+local WALL_PROBE_RADIUS = 55.0
+local WALL_PROBE_Z_OFFSET = 20.0
+local WALL_PROBE_OFFSETS = {
+    { 55.0, 0.0 },
+    { -55.0, 0.0 },
+    { 0.0, 55.0 },
+    { 0.0, -55.0 },
+    { 38.9, 38.9 },
+    { -38.9, 38.9 },
+    { 38.9, -38.9 },
+    { -38.9, -38.9 },
+}
 
 -- Safe screen margins avoiding native HUD portrait (top-left), nav bar (top-right / right)
 local PAD_LEFT = 74.0
@@ -108,6 +129,10 @@ local state = {
     -- Cached candidate unopened chest entries: { actor=..., addr=..., loc={X,Y,Z}, gatherType=... }
     chests = {},
 
+    -- Cached pawn-blocking BlockingVolumes in the current scene (to filter wall-stashed chests)
+    blockingVolumes = nil,
+    blockingVolumeGatherCount = -1,
+
     -- Per-chest smoothed screen state keyed by Actor address
     -- [addr] = { x, y, angle, wasOffscreen, initialized }
     smoothByAddr = {},
@@ -124,6 +149,7 @@ local state = {
     loggedFirstProjection = false,
     lastOverlayFailReason = nil,
     loggedBlockReason = nil,
+    loggedUnsafeInteractKey = nil,
 }
 
 local function log(message)
@@ -453,12 +479,29 @@ local function isChestUnopened(actor, addr)
         return false, "opened_hook"
     end
 
-    -- Exclude hidden actors (e.g., locked behind quests or not yet spawned)
+    -- Exclude hidden or non-collidable actors (e.g., locked behind quests or not yet spawned).
+    -- Note: AActor::IsHidden() is a C++ inline method (not a UFunction), so read the reflected
+    -- UProperty `bHidden` directly.
     local okHidden, hidden = pcall(function()
-        return actor:IsHidden()
+        return actor.bHidden
     end)
     if okHidden and hidden == true then
         return false, "actor_hidden"
+    end
+
+    local okColl, collEnabled = pcall(function()
+        return actor:GetActorEnableCollision()
+    end)
+    if okColl and collEnabled == false then
+        return false, "actor_no_collision"
+    end
+    if not okColl then
+        local okCollProp, collProp = pcall(function()
+            return actor.bActorEnableCollision
+        end)
+        if okCollProp and collProp == false then
+            return false, "actor_no_collision"
+        end
     end
 
     -- Authoritative hook state when observed
@@ -479,6 +522,13 @@ local function isChestUnopened(actor, addr)
         end)
         if okSmVis and smVis == false then
             return false, "sm_invisible"
+        end
+
+        local okSmHidden, smHidden = pcall(function()
+            return smComp.bHiddenInGame
+        end)
+        if okSmHidden and smHidden == true then
+            return false, "sm_hidden_in_game"
         end
 
         local okCurMesh, curMesh = pcall(function()
@@ -552,6 +602,190 @@ local function updateMenuStatusInfo(count)
     end
 end
 
+local function collectBlockingVolumes(totalGatherCount)
+    if state.blockingVolumes ~= nil and state.blockingVolumeGatherCount == totalGatherCount then
+        return state.blockingVolumes
+    end
+
+    local volumes = {}
+    local okAll, bvs = pcall(FindAllOf, "BlockingVolume")
+    if okAll and bvs then
+        for _, bv in ipairs(bvs) do
+            if isValid(bv) then
+                local okFull, fn = pcall(function()
+                    return bv:GetFullName()
+                end)
+                if okFull and type(fn) == "string" and not fn:find("Default__", 1, true) then
+                    local okDest, isDest = pcall(function()
+                        return bv:IsActorBeingDestroyed()
+                    end)
+                    local okEn, collEnabled = pcall(function()
+                        return bv:GetActorEnableCollision()
+                    end)
+                    if not (okDest and isDest == true) and not (okEn and collEnabled == false) then
+                        local comp = nil
+                        local okBc, bc = pcall(function()
+                            return bv.BrushComponent
+                        end)
+                        if okBc and isValid(bc) then
+                            comp = bc
+                        else
+                            local okRc, rc = pcall(function()
+                                return bv.RootComponent
+                            end)
+                            if okRc and isValid(rc) then
+                                comp = rc
+                            end
+                        end
+
+                        if isValid(comp) then
+                            local blocksPawn = true
+                            local okCe, ce = pcall(function()
+                                return comp:GetCollisionEnabled()
+                            end)
+                            if okCe and ce == 0 then
+                                blocksPawn = false
+                            end
+                            if blocksPawn then
+                                -- ECollisionChannel::ECC_Pawn = 2, ECollisionResponse::ECR_Block = 2
+                                local okResp, resp = pcall(function()
+                                    return comp:GetCollisionResponseToChannel(2)
+                                end)
+                                if okResp and type(resp) == "number" and resp ~= 2 then
+                                    blocksPawn = false
+                                end
+                            end
+
+                            if blocksPawn then
+                                local origin = { X = 0.0, Y = 0.0, Z = 0.0 }
+                                local extent = { X = 0.0, Y = 0.0, Z = 0.0 }
+                                local okBounds = pcall(function()
+                                    bv:GetActorBounds(true, origin, extent, false)
+                                end)
+                                local hasBounds = okBounds
+                                    and type(origin.X) == "number" and type(extent.X) == "number"
+                                    and (extent.X > 1.0 or extent.Y > 1.0 or extent.Z > 1.0)
+
+                                local loc = getActorLocationSafe(bv)
+                                local yaw, sx, sy, sz = 0.0, 1.0, 1.0, 1.0
+                                local okRot, rot = pcall(function()
+                                    return comp:K2_GetComponentRotation()
+                                end)
+                                if okRot and rot and type(rot.Yaw) == "number" then
+                                    yaw = rot.Yaw
+                                end
+                                local okScl, scl = pcall(function()
+                                    return comp:K2_GetComponentScale()
+                                end)
+                                if okScl and scl and type(scl.X) == "number" then
+                                    sx, sy, sz = math.abs(scl.X), math.abs(scl.Y), math.abs(scl.Z)
+                                end
+
+                                volumes[#volumes + 1] = {
+                                    bv = bv,
+                                    comp = comp,
+                                    hasBounds = hasBounds,
+                                    ox = hasBounds and origin.X or (loc and loc.X or 0.0),
+                                    oy = hasBounds and origin.Y or (loc and loc.Y or 0.0),
+                                    oz = hasBounds and origin.Z or (loc and loc.Z or 0.0),
+                                    ex = hasBounds and extent.X or 0.0,
+                                    ey = hasBounds and extent.Y or 0.0,
+                                    ez = hasBounds and extent.Z or 0.0,
+                                    lx = loc and loc.X or 0.0,
+                                    ly = loc and loc.Y or 0.0,
+                                    lz = loc and loc.Z or 0.0,
+                                    yawRad = math.rad(-yaw),
+                                    hx = sx * 100.0,
+                                    hy = sy * 100.0,
+                                    hz = sz * 100.0,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    state.blockingVolumes = volumes
+    state.blockingVolumeGatherCount = totalGatherCount
+    return volumes
+end
+
+local function isPointInsideAnyBlockingVolume(volumes, x, y, z)
+    if not volumes or #volumes == 0 then
+        return false
+    end
+
+    local pt = { X = x, Y = y, Z = z }
+    local outPt = { X = 0.0, Y = 0.0, Z = 0.0 }
+    local noneName = FName("None")
+
+    for _, v in ipairs(volumes) do
+        local mayHit = true
+        if v.hasBounds then
+            if math.abs(x - v.ox) > (v.ex + 2.0)
+                or math.abs(y - v.oy) > (v.ey + 2.0)
+                or math.abs(z - v.oz) > (v.ez + 2.0)
+            then
+                mayHit = false
+            end
+        end
+
+        if mayHit and isValid(v.bv) and isValid(v.comp) then
+            local okEn, collEn = pcall(function()
+                return v.bv:GetActorEnableCollision()
+            end)
+            if not (okEn and collEn == false) then
+                local okDist, dist = pcall(function()
+                    return v.comp:GetClosestPointOnCollision(pt, outPt, noneName)
+                end)
+                if okDist and type(dist) == "number" and dist >= 0.0 then
+                    if dist <= 0.5 then
+                        return true
+                    end
+                else
+                    -- Fallback OBB check (standard UE4 200x200x200 cube brush) if PhysX query is unavailable
+                    local dx = x - v.lx
+                    local dy = y - v.ly
+                    local dz = z - v.lz
+                    local c = math.cos(v.yawRad)
+                    local s = math.sin(v.yawRad)
+                    local rx = dx * c - dy * s
+                    local ry = dx * s + dy * c
+                    if math.abs(rx) < v.hx and math.abs(ry) < v.hy and math.abs(dz) < v.hz then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+
+    return false
+end
+
+local function isChestBuriedInBlockingVolume(volumes, loc)
+    if not volumes or #volumes == 0 or not loc then
+        return false
+    end
+
+    local pz = loc.Z + WALL_PROBE_Z_OFFSET
+    -- Fast path: normal chests outside any BlockingVolume exit on the first check
+    if not isPointInsideAnyBlockingVolume(volumes, loc.X, loc.Y, pz) then
+        return false
+    end
+
+    -- Only filter when ALL horizontal probes around the interaction capsule are also blocked,
+    -- so a normal chest merely grazing a wall remains visible while wall-stashed chests are excluded.
+    for _, off in ipairs(WALL_PROBE_OFFSETS) do
+        if not isPointInsideAnyBlockingVolume(volumes, loc.X + off[1], loc.Y + off[2], pz) then
+            return false
+        end
+    end
+
+    return true
+end
+
 local function rescanChests()
     state.needsRescan = false
     ensureStatisticalTableLoaded()
@@ -561,7 +795,9 @@ local function rescanChests()
     local totalActors = 0
     local candidateCount = 0
     local skippedDestroyed = 0
+    local skippedBlocked = 0
     local firstSkipReason = nil
+    local blockingVolumes = nil
 
     local okAll, actors = pcall(FindAllOf, "JHGatherBase")
     if okAll and actors then
@@ -588,14 +824,24 @@ local function rescanChests()
                         if unopened then
                             local loc = getActorLocationSafe(actor)
                             if loc and (math.abs(loc.X) > 1.0 or math.abs(loc.Y) > 1.0 or math.abs(loc.Z) > 1.0) then
-                                found[#found + 1] = {
-                                    actor = actor,
-                                    addr = addr,
-                                    loc = loc,
-                                    gatherType = gatherType,
-                                }
-                                if addr then
-                                    aliveAddrs[addr] = true
+                                if blockingVolumes == nil then
+                                    blockingVolumes = collectBlockingVolumes(totalActors)
+                                end
+                                if isChestBuriedInBlockingVolume(blockingVolumes, loc) then
+                                    skippedBlocked = skippedBlocked + 1
+                                    if not firstSkipReason then
+                                        firstSkipReason = "in_blocking_volume"
+                                    end
+                                else
+                                    found[#found + 1] = {
+                                        actor = actor,
+                                        addr = addr,
+                                        loc = loc,
+                                        gatherType = gatherType,
+                                    }
+                                    if addr then
+                                        aliveAddrs[addr] = true
+                                    end
                                 end
                             elseif not firstSkipReason then
                                 firstSkipReason = "zero_loc"
@@ -617,12 +863,12 @@ local function rescanChests()
     end
 
     local curMap = ModCore.Game.GetCurrentMap()
-    local scanKey = string.format("%s:%d:%d:%d:%d:%s", curMap, totalActors, candidateCount, #found, skippedDestroyed, tostring(firstSkipReason or ""))
+    local scanKey = string.format("%s:%d:%d:%d:%d:%d:%s", curMap, totalActors, candidateCount, #found, skippedDestroyed, skippedBlocked, tostring(firstSkipReason or ""))
     if scanKey ~= state.lastScanLogKey then
         state.lastScanLogKey = scanKey
         log(string.format(
-            "scan map=%s total=%d candidates=%d unopened=%d skippedDestroyed=%d firstSkip=%s",
-            curMap, totalActors, candidateCount, #found, skippedDestroyed, tostring(firstSkipReason or "none")
+            "scan map=%s total=%d candidates=%d unopened=%d skippedDestroyed=%d skippedBlocked=%d firstSkip=%s",
+            curMap, totalActors, candidateCount, #found, skippedDestroyed, skippedBlocked, tostring(firstSkipReason or "none")
         ))
     end
 
@@ -916,7 +1162,13 @@ local function ensureOverlay(world)
 
     local hudAddr = getObjAddr(hudView)
     if state.hudViewAddr == hudAddr and isValid(state.overlayCanvas) and #state.markers == MAX_POOL_SIZE then
-        return true
+        local okPar, parent = pcall(function()
+            return state.overlayCanvas:GetParent()
+        end)
+        local first = state.markers[1]
+        if okPar and isValid(parent) and first and isValid(first.iconImg) then
+            return true
+        end
     end
 
     destroyOverlay()
@@ -1417,7 +1669,18 @@ local function updateOverlayFrame()
         return
     end
 
-    if not ModCore.Game.IsReady() or not ModCore.Game.CanSafelyInteract() then
+    -- Avoid CanSafelyInteract() here: legacy JHGameInstance flags (bDisableInputMove /
+    -- bWorldMapOpening) can remain stuck true after certain transitions/cutscenes even while
+    -- the player is freely exploring. IsInScene() (WorldStateType == 1) + not IsFighting()
+    -- already excludes battles, cutscenes (CG), map transitions, and blocking game systems,
+    -- and the overlay lives inside BPMV_HUDLow_C so NeoUI automatically hides it under menus.
+    if not ModCore.Game.IsReady() or not ModCore.Game.IsInScene() or ModCore.Game.IsFighting() then
+        hideAllMarkers()
+        return
+    end
+
+    local curMap = ModCore.Game.GetCurrentMap()
+    if NON_GAMEPLAY_LEVELS[curMap] then
         hideAllMarkers()
         return
     end
@@ -1434,6 +1697,39 @@ local function updateOverlayFrame()
         return
     end
     state.loggedBlockReason = nil
+
+    if not ModCore.Game.CanSafelyInteract() then
+        local okGi, gi = pcall(function()
+            return world.OwningGameInstance
+        end)
+        local dm, wm = "?", "?"
+        if okGi and isValid(gi) then
+            local okDm, vDm = pcall(function()
+                return gi.bDisableInputMove
+            end)
+            local okWm, vWm = pcall(function()
+                return gi.bWorldMapOpening
+            end)
+            if okDm then
+                dm = tostring(vDm)
+            end
+            if okWm then
+                wm = tostring(vWm)
+            end
+        end
+        local key = string.format("%s:%s:%s", tostring(curMap), dm, wm)
+        if state.loggedUnsafeInteractKey ~= key then
+            state.loggedUnsafeInteractKey = key
+            log(string.format(
+                "bypassing stuck CanSafelyInteract=false on %s (worldState=%d fighting=%s disableMove=%s worldMapOpening=%s)",
+                tostring(curMap),
+                tonumber(ModCore.Game.GetWorldState()) or -1,
+                tostring(ModCore.Game.IsFighting()),
+                dm,
+                wm
+            ))
+        end
+    end
 
     local dt = computeFrameDelta(world)
 
@@ -1772,6 +2068,8 @@ local function resetSceneCache(triggerEnterNotify)
     state.hookedVisibleByAddr = {}
     state.openedByAddr = {}
     state.chests = {}
+    state.blockingVolumes = nil
+    state.blockingVolumeGatherCount = -1
     state.smoothByAddr = {}
     state.needsRescan = true
     state.rescanAccum = 0.0
