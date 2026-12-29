@@ -1,5 +1,6 @@
 -- Displays each NPC's current or default map location as a subtle subtitle
--- underneath their name on the Attributes -> Favor (好感) screen.
+-- underneath their name on the Attributes -> Favor (好感) screen, with an
+-- optional "前往" button to teleport directly to non-party NPCs.
 --
 -- Location resolution priority:
 --   1. Currently in the player's party (TeamManager:IsInTeam)
@@ -22,8 +23,19 @@ local PARTY_MODE_ONLY = "仅显示「队中」"
 local PARTY_MODE_WITH_MAP = "显示「队中 · 地图」"
 
 -- ESlateVisibility values
+local VIS_VISIBLE = 0
 local VIS_COLLAPSED = 1
+local VIS_HIDDEN = 2
 local VIS_HIT_TEST_INVISIBLE = 3
+
+local NON_GAMEPLAY_LEVELS = {
+    [""] = true,
+    LV_NewGame = true,
+    LV_00_P = true,
+    LV_01_P = true,
+    LV_110_P = true,
+    LV_111_P = true,
+}
 
 local CELL_TARGETS = {
     {
@@ -38,16 +50,49 @@ local CELL_TARGETS = {
     },
 }
 
+local BTN_PRESS_FUNC_PATH = "/Script/JH.JHNeoUIGamepadConfirmButton:HandleBtnMainPress"
+local GPC_BTN_TXT_CLASS_PATH = "/Game/JH/JHNeoUI/Modules/Shared/Common/Btns/JHGPCBtn_TXT.JHGPCBtn_TXT_C"
+local GPC_BTN_CLASS_PATH = "/Game/JH/JHNeoUI/Modules/Shared/Common/Btns/JHGPCBtn.JHGPCBtn_C"
+
 local NAME_SHIFT_Y = -11.0
 local SUBTITLE_OFFSET_Y = 12.0
+local GOTO_BTN_OFFSET_X = 132.0  -- 92 + 132 = 224; width 72 -> right 296 (12px gap before TXT_Count at 308)
+local GOTO_BTN_WIDTH = 72.0      -- matches native jh_btn_* 166x61 (~2.72:1) aspect ratio
+local GOTO_BTN_HEIGHT = 27.0
 local SNAPSHOT_TTL_SEC = 0.25
+
+local TELEPORT_COOLDOWN_SEC = 1.5
+local TELEPORT_SAFE_OFFSET = 95.0
+local TELEPORT_RETRY_MAX = 8
+local TELEPORT_RETRY_DELAY_MS = 150
+local TELEPORT_PENDING_TIMEOUT_SEC = 25.0
+
+local SAFE_DIR_OFFSETS = {
+    { 0.0, 1.0 },
+    { 1.0, 0.0 },
+    { 0.0, -1.0 },
+    { -1.0, 0.0 },
+    { 0.707, 0.707 },
+    { -0.707, 0.707 },
+    { 0.707, -0.707 },
+    { -0.707, -0.707 },
+}
 
 local COLOR_MAP = { r = 0.78, g = 0.73, b = 0.62, a = 0.94 }
 local COLOR_PARTY = { r = 0.95, g = 0.83, b = 0.48, a = 0.96 }
 local COLOR_HIDDEN = { r = 0.60, g = 0.60, b = 0.60, a = 0.88 }
 
+local COLOR_BTN_BORDER = { R = 0.58, G = 0.49, B = 0.30, A = 0.80 }
+local COLOR_BTN_BG = { R = 0.12, G = 0.11, B = 0.09, A = 0.88 }
+local COLOR_BTN_TEXT = { r = 0.94, g = 0.85, b = 0.58, a = 0.98 }
+
+local COLOR_TIP_BORDER = { R = 0.56, G = 0.47, B = 0.29, A = 0.88 }
+local COLOR_TIP_BG = { R = 0.07, G = 0.07, B = 0.06, A = 0.94 }
+local COLOR_TIP_TEXT = { r = 0.92, g = 0.89, b = 0.81, a = 0.98 }
+
 local config = {
     enabled = true,
+    enableTeleport = true,
     partyMode = PARTY_MODE_ONLY,
     showHiddenTag = true,
 }
@@ -55,11 +100,17 @@ local config = {
 local state = {
     hooksInstalled = false,
     anyCellHooked = false,
+    btnPressHooked = false,
+    nativeBtnLoadAttempted = false,
     hookedFuncs = {},
-    cellWidgets = {},       -- [cellAddr] = { cell, mapText, mapSlot, origX, origY, lastText, lastColorKey, shifted }
-    mapViewNameCache = {},  -- [mapLevelName] = localized display name
-    npcNameCache = {},      -- [npcId] = localized npc name
-    friendSnapshot = nil,   -- { time = clock, ordered = { { npcId, liking }, ... } }
+    cellWidgets = {},          -- [cellAddr] = cell UI entry + bound NPC target info
+    teleportBtnToEntry = {},   -- [btnAddr] = entry from cellWidgets
+    mapViewNameCache = {},     -- [mapLevelName] = localized display name
+    npcNameCache = {},         -- [npcId] = localized npc name
+    friendSnapshot = nil,      -- { time = clock, ordered = { { npcId, liking }, ... } }
+    teleportLockUntil = 0.0,
+    teleportTicket = 0,
+    pendingTeleport = nil,     -- { ticket, npcId, npcName, fromMap, targetMap, targetViewName, fallbackLoc, startedAt, locating }
 }
 
 local function log(message)
@@ -99,6 +150,29 @@ local function trimStr(s)
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+local function isNonZeroVec(v)
+    if not v then
+        return false
+    end
+    local x = tonumber(v.X) or 0.0
+    local y = tonumber(v.Y) or 0.0
+    local z = tonumber(v.Z) or 0.0
+    return (x * x + y * y + z * z) > 1.0
+end
+
+local function copyVec(v)
+    if not v then
+        return nil
+    end
+    local ok, x, y, z = pcall(function()
+        return v.X, v.Y, v.Z
+    end)
+    if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
+        return { X = x, Y = y, Z = z }
+    end
+    return nil
+end
+
 local function getManagerFuncLib()
     local lib = StaticFindObject("/Script/JH.Default__ManagerFuncLib")
     return isValid(lib) and lib or nil
@@ -107,6 +181,105 @@ end
 local function getNPCFuncLib()
     local lib = StaticFindObject("/Script/JH.Default__NPCFuncLib")
     return isValid(lib) and lib or nil
+end
+
+local function getAsyncChangeMapClass()
+    local cdo = StaticFindObject("/Script/JH.Default__AsyncTaskChangeSceneMap")
+    return isValid(cdo) and cdo or nil
+end
+
+local function getCurrentWorld()
+    local lib = getManagerFuncLib()
+    if lib then
+        local ok, world = pcall(function()
+            return lib:GetCurrentWorld()
+        end)
+        if ok and isValid(world) then
+            return world
+        end
+    end
+    local okW, world = pcall(UEHelpers.GetWorld)
+    return (okW and isValid(world)) and world or nil
+end
+
+local function getWidgetBlueprintLibrary()
+    local lib = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+    return isValid(lib) and lib or nil
+end
+
+local function getPlayerController()
+    local lib = getManagerFuncLib()
+    if lib then
+        local ok, pc = pcall(function()
+            return lib:GetPlayerController(0)
+        end)
+        if ok and isValid(pc) then
+            return pc
+        end
+    end
+    local okPC, pc = pcall(UEHelpers.GetPlayerController)
+    return (okPC and isValid(pc)) and pc or nil
+end
+
+local function createUserWidgetSafe(widgetClass, fallbackOuter)
+    local wbl = getWidgetBlueprintLibrary()
+    local world = getCurrentWorld()
+    local pc = getPlayerController()
+    if isValid(wbl) and isValid(world) and isValid(pc) then
+        local ok, widget = pcall(function()
+            return wbl:Create(world, widgetClass, pc)
+        end)
+        if ok and isValid(widget) then
+            return widget
+        end
+    end
+    local okF, fallback = pcall(StaticConstructObject, widgetClass, fallbackOuter)
+    return (okF and isValid(fallback)) and fallback or nil
+end
+
+local function getHeroActor(world)
+    local npcLib = getNPCFuncLib()
+    if npcLib and isValid(world) then
+        local ok, hero = pcall(function()
+            return npcLib:GetSceneHero(world)
+        end)
+        if ok and isValid(hero) then
+            return hero
+        end
+    end
+    local lib = getManagerFuncLib()
+    if lib then
+        local okPC, pc = pcall(function()
+            return lib:GetPlayerController(0)
+        end)
+        if okPC and isValid(pc) then
+            local okPawn, pawn = pcall(function()
+                return pc:K2_GetPawn()
+            end)
+            if okPawn and isValid(pawn) then
+                return pawn
+            end
+        end
+    end
+    return nil
+end
+
+local function getJHNeoUISubsystem()
+    local ok, sub = pcall(FindFirstOf, "JHNeoUISubsystem")
+    return (ok and isValid(sub)) and sub or nil
+end
+
+local function playUIErrorSound()
+    local uiSub = getJHNeoUISubsystem()
+    if not isValid(uiSub) then
+        return
+    end
+    pcall(function()
+        local sndMgr = uiSub.SoundManager
+        if isValid(sndMgr) and sndMgr.PlayCommonError then
+            sndMgr:PlayCommonError()
+        end
+    end)
 end
 
 local function getNPCManager()
@@ -210,6 +383,35 @@ local function getMapDisplayName(mapLevelName)
     return viewName
 end
 
+local function getWorldWalkLocation(npcId)
+    local npcMgr = getNPCManager()
+    if not npcMgr then
+        return nil
+    end
+    local found = nil
+    pcall(function()
+        local wmap = npcMgr.WorldWalkNPCInfos
+        if not wmap or not wmap.ForEach then
+            return
+        end
+        wmap:ForEach(function(kParam, vParam)
+            if found ~= nil then
+                return
+            end
+            local okKV, k, v = pcall(function()
+                return kParam:get(), vParam:get()
+            end)
+            if okKV and k == npcId and v ~= nil then
+                local loc = copyVec(v.CurrentLocation)
+                if isNonZeroVec(loc) then
+                    found = loc
+                end
+            end
+        end)
+    end)
+    return found
+end
+
 local function buildFriendlinessSnapshot(force)
     local now = os.clock()
     if not force and state.friendSnapshot and (now - state.friendSnapshot.time) < SNAPSHOT_TTL_SEC then
@@ -241,7 +443,6 @@ local function buildFriendlinessSnapshot(force)
                 return keyParam:get(), valParam:get()
             end)
             if okKV and type(npcId) == "number" and not notShow[npcId] then
-                -- Sign-extend int8 if UE4SS surfaces it as unsigned byte
                 if type(likingVal) == "number" and likingVal > 127 then
                     likingVal = likingVal - 256
                 end
@@ -264,13 +465,12 @@ local function buildFriendlinessSnapshot(force)
     return ordered
 end
 
-local function resolveNPCIdForCell(cell, cellIndex, cellName, cellLiking, cellPortrait)
+local function resolveNPCIdForCell(cellIndex, cellName, cellLiking, cellPortrait)
     local function tryWithSnapshot(ordered)
         if not ordered or #ordered == 0 then
             return nil
         end
 
-        -- Fast path: LikingVM iterates HeroTeamInfo.Friendliness in exact TMap order (0-based index)
         if type(cellIndex) == "number" and cellIndex >= 0 then
             local direct = ordered[cellIndex + 1]
             if direct then
@@ -281,7 +481,6 @@ local function resolveNPCIdForCell(cell, cellIndex, cellName, cellLiking, cellPo
             end
         end
 
-        -- Fallback: match by (name, liking) across the hero's friendliness map
         local matches = {}
         for _, item in ipairs(ordered) do
             if item.liking == cellLiking then
@@ -296,7 +495,6 @@ local function resolveNPCIdForCell(cell, cellIndex, cellName, cellLiking, cellPo
             return matches[1]
         end
 
-        -- Disambiguate duplicate names with identical liking using portrait resource name
         if #matches > 1 and cellPortrait ~= "" then
             local npcMgr = getNPCManager()
             if npcMgr then
@@ -324,12 +522,11 @@ local function resolveNPCIdForCell(cell, cellIndex, cellName, cellLiking, cellPo
         return npcId
     end
 
-    -- Retry once with a fresh snapshot in case friendliness changed within TTL
     ordered = buildFriendlinessSnapshot(true)
     return tryWithSnapshot(ordered)
 end
 
-local function formatStaticOrWalkLocation(npcId)
+local function resolveStaticOrWalkLocation(npcId)
     -- Tier 3: Patrol / world-walk NPC level
     local walkLevel = NpcMaps.walkMaps and NpcMaps.walkMaps[npcId]
     if not walkLevel then
@@ -352,48 +549,66 @@ local function formatStaticOrWalkLocation(npcId)
     if walkLevel and walkLevel ~= "" then
         local viewName = getMapDisplayName(walkLevel)
         if viewName ~= "" then
-            return viewName
+            return viewName, walkLevel, true
         end
     end
 
     -- Tier 4: Static scene placement scanned from game levels
     local entry = NpcMaps.staticMaps and NpcMaps.staticMaps[npcId]
     if type(entry) == "string" then
-        return getMapDisplayName(entry)
+        local vn = getMapDisplayName(entry)
+        if vn ~= "" then
+            return vn, entry, false
+        end
     elseif type(entry) == "table" then
         local seen = {}
         local parts = {}
+        local primaryMap = nil
         for _, lvl in ipairs(entry) do
             local vn = getMapDisplayName(lvl)
             if vn ~= "" and not seen[vn] then
                 seen[vn] = true
                 parts[#parts + 1] = vn
+                if not primaryMap then
+                    primaryMap = lvl
+                end
             end
         end
         if #parts > 0 then
-            return table.concat(parts, " / ")
+            return table.concat(parts, " / "), primaryMap, false
         end
     end
 
-    return ""
+    return "", "", false
 end
 
-local function resolveNPCLocationLabel(npcId)
+local function resolveNPCLocationInfo(npcId)
+    local result = {
+        label = "",
+        colorKey = "map",
+        inParty = false,
+        targetMap = "",
+        targetMapView = "",
+        canTeleport = false,
+        dynamicLoc = nil,
+        isWorldWalk = false,
+    }
+
     if not npcId or npcId <= 0 then
-        return "", "map"
+        return result
     end
 
     local teamMgr = getTeamManager()
-    local inParty = false
     if teamMgr then
         local okTeam, res = pcall(function()
             return teamMgr:IsInTeam(npcId)
         end)
-        inParty = okTeam and res == true
+        result.inParty = okTeam and res == true
     end
 
-    -- Inspect dynamic NPCLocation from runtime TeamInfo
-    local dynamicMapName = ""
+    local dynamicMapRaw = ""
+    local dynamicMapView = ""
+    local dynamicLoc = nil
     local isDynamic = false
     local isVisible = true
     local npcMgr = getNPCManager()
@@ -407,46 +622,425 @@ local function resolveNPCLocationLabel(npcId)
                 if loc ~= nil then
                     isDynamic = loc.IsDynamic == true
                     isVisible = loc.IsVisible ~= false
-                    local mn = toStr(loc.MapName)
+                    local mn = trimStr(toStr(loc.MapName))
                     if mn ~= "" and mn ~= "None" then
-                        dynamicMapName = getMapDisplayName(mn)
+                        dynamicMapRaw = mn
+                        dynamicMapView = getMapDisplayName(mn)
+                    end
+                    local vec = copyVec(loc.Location)
+                    if isNonZeroVec(vec) then
+                        dynamicLoc = vec
                     end
                 end
             end)
         end
     end
 
-    -- Tier 1: Party member
-    if inParty then
+    -- Tier 1: Party member (never show teleport button)
+    if result.inParty then
         if config.partyMode == PARTY_MODE_WITH_MAP then
-            local baseMap = (isDynamic and dynamicMapName ~= "") and dynamicMapName or formatStaticOrWalkLocation(npcId)
-            if baseMap ~= "" then
-                return "队中 · " .. baseMap, "party"
+            local baseView = (isDynamic and dynamicMapView ~= "") and dynamicMapView or (resolveStaticOrWalkLocation(npcId))
+            if baseView ~= "" then
+                result.label = "队中 · " .. baseView
+            else
+                result.label = "队中"
             end
+        else
+            result.label = "队中"
         end
-        return "队中", "party"
+        result.colorKey = "party"
+        result.canTeleport = false
+        return result
     end
 
     -- Tier 2: Dynamic story / quest location
     if isDynamic then
-        if dynamicMapName ~= "" then
-            if not isVisible and config.showHiddenTag then
-                return dynamicMapName .. "（暂隐）", "hidden"
+        if dynamicMapView ~= "" then
+            result.targetMap = dynamicMapRaw
+            result.targetMapView = dynamicMapView
+            result.dynamicLoc = dynamicLoc
+            if not isVisible then
+                if config.showHiddenTag then
+                    result.label = dynamicMapView .. "（暂隐）"
+                    result.colorKey = "hidden"
+                else
+                    result.label = dynamicMapView
+                    result.colorKey = "map"
+                end
+                result.canTeleport = false
+            else
+                result.label = dynamicMapView
+                result.colorKey = "map"
+                result.canTeleport = true
             end
-            return dynamicMapName, "map"
+            return result
         elseif not isVisible and config.showHiddenTag then
-            return "暂离", "hidden"
+            result.label = "暂离"
+            result.colorKey = "hidden"
+            result.canTeleport = false
+            return result
         end
     end
 
     -- Tier 3 & 4: Walk level or static scene placement
-    local fallbackMap = formatStaticOrWalkLocation(npcId)
-    if fallbackMap ~= "" then
-        return fallbackMap, "map"
+    local fallbackView, fallbackMap, isWalk = resolveStaticOrWalkLocation(npcId)
+    if fallbackView ~= "" then
+        result.label = fallbackView
+        result.colorKey = "map"
+        result.targetMap = fallbackMap or ""
+        result.targetMapView = (fallbackMap and fallbackMap ~= "") and getMapDisplayName(fallbackMap) or fallbackView
+        result.isWorldWalk = isWalk == true
+        result.canTeleport = (result.targetMap ~= "")
     end
 
-    return "", "map"
+    return result
 end
+
+-- ============================================================================
+-- Teleportation & Post-Load Scene NPC Precision Positioning
+-- ============================================================================
+
+local function findSceneNPCActor(npcId)
+    local okList, actors = pcall(FindAllOf, "SceneNPC")
+    if not okList or not actors then
+        return nil
+    end
+
+    local hiddenFallback = nil
+    for _, actor in ipairs(actors) do
+        if isValid(actor) then
+            local okId, aid = pcall(function()
+                return actor.NPCId
+            end)
+            if okId and aid == npcId then
+                local hidden = false
+                pcall(function()
+                    if actor.IsHidden then
+                        hidden = actor:IsHidden() == true
+                    else
+                        hidden = actor.bHidden == true
+                    end
+                end)
+                if not hidden then
+                    return actor
+                elseif not hiddenFallback then
+                    hiddenFallback = actor
+                end
+            end
+        end
+    end
+    return hiddenFallback
+end
+
+local function getHeroRotationSafe(hero)
+    local rot = { Pitch = 0.0, Yaw = 0.0, Roll = 0.0 }
+    if not isValid(hero) then
+        return rot
+    end
+    pcall(function()
+        local r = hero:K2_GetActorRotation()
+        if r ~= nil and type(r.Pitch) == "number" and type(r.Yaw) == "number" and type(r.Roll) == "number" then
+            rot = { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }
+        end
+    end)
+    return rot
+end
+
+-- Use AActor::K2_TeleportTo (no FHitResult out-struct) so UE4's native FindTeleportSpot
+-- safely avoids walls/capsules without triggering UE4SS out-struct Lua table corruption.
+local function teleportHeroNearPoint(hero, targetLoc)
+    if not isValid(hero) or not isNonZeroVec(targetLoc) then
+        return false
+    end
+
+    local rot = getHeroRotationSafe(hero)
+    local baseZ = targetLoc.Z + 8.0
+
+    for _, dir in ipairs(SAFE_DIR_OFFSETS) do
+        local cand = {
+            X = targetLoc.X + dir[1] * TELEPORT_SAFE_OFFSET,
+            Y = targetLoc.Y + dir[2] * TELEPORT_SAFE_OFFSET,
+            Z = baseZ,
+        }
+        local ok, moved = pcall(function()
+            return hero:K2_TeleportTo(cand, rot)
+        end)
+        if ok and moved == true then
+            return true
+        end
+    end
+
+    -- Fallback: let K2_TeleportTo resolve from the exact target point itself
+    local okExact, movedExact = pcall(function()
+        return hero:K2_TeleportTo({ X = targetLoc.X, Y = targetLoc.Y, Z = baseZ }, rot)
+    end)
+    return okExact and movedExact == true
+end
+
+local function tryPlaceHeroNearSceneNPC(npcId)
+    local world = getCurrentWorld()
+    local hero = getHeroActor(world)
+    if not isValid(world) or not isValid(hero) then
+        return false
+    end
+
+    local npcActor = findSceneNPCActor(npcId)
+    if not isValid(npcActor) then
+        return false
+    end
+
+    local okLoc, rawLoc = pcall(function()
+        return npcActor:K2_GetActorLocation()
+    end)
+    local npcLoc = okLoc and copyVec(rawLoc) or nil
+    if not isNonZeroVec(npcLoc) then
+        return false
+    end
+
+    return teleportHeroNearPoint(hero, npcLoc)
+end
+
+local function isDialogCurrentlyOpen(uiSub)
+    if not isValid(uiSub) then
+        return false
+    end
+    local okView, dlgView = pcall(function()
+        return uiSub:GetDialogView()
+    end)
+    if not okView or not isValid(dlgView) then
+        return false
+    end
+    local okVis, vis = pcall(function()
+        return dlgView:GetVisibility()
+    end)
+    if not okVis or type(vis) ~= "number" then
+        return false
+    end
+    return vis ~= VIS_COLLAPSED and vis ~= VIS_HIDDEN
+end
+
+local function closeMenusToHUD()
+    local uiSub = getJHNeoUISubsystem()
+    if not isValid(uiSub) then
+        return
+    end
+    pcall(function()
+        uiSub:GotoDefaultStatus()
+    end)
+end
+
+local function clearPendingTeleport()
+    state.pendingTeleport = nil
+end
+
+local function runPendingTeleportLocate(ticket, attempt)
+    local pending = state.pendingTeleport
+    if not pending or pending.ticket ~= ticket then
+        return
+    end
+
+    if (os.clock() - pending.startedAt) > TELEPORT_PENDING_TIMEOUT_SEC then
+        clearPendingTeleport()
+        return
+    end
+
+    local curMap = ModCore.Game.GetCurrentMap() or ""
+    if curMap ~= pending.targetMap then
+        return
+    end
+
+    if tryPlaceHeroNearSceneNPC(pending.npcId) then
+        local npcName = pending.npcName
+        local viewName = pending.targetViewName
+        clearPendingTeleport()
+        ModCore.UI.Notify(string.format("已前往 <color=gold>%s</color>（%s）", npcName, viewName))
+        log(string.format("positioned hero next to NPC %d (%s) in %s on attempt %d", pending.npcId, npcName, curMap, attempt))
+        return
+    end
+
+    if attempt < TELEPORT_RETRY_MAX then
+        ExecuteWithDelay(TELEPORT_RETRY_DELAY_MS, function()
+            ExecuteInGameThread(function()
+                runPendingTeleportLocate(ticket, attempt + 1)
+            end)
+        end)
+        return
+    end
+
+    -- Fallback: if we have a non-zero dynamic/walk coordinate, ensure hero is near it
+    local world = getCurrentWorld()
+    local hero = getHeroActor(world)
+    local npcName = pending.npcName
+    local viewName = pending.targetViewName
+    local fb = pending.fallbackLoc
+    clearPendingTeleport()
+
+    if isNonZeroVec(fb) and isValid(hero) then
+        teleportHeroNearPoint(hero, fb)
+        ModCore.UI.Notify(string.format("已前往 <color=gold>%s</color> 附近（%s）", npcName, viewName))
+    else
+        ModCore.UI.Notify(string.format("已到达 <color=gold>%s</color>（当前场景未找到 %s）", viewName, npcName), "info")
+    end
+end
+
+local function onArrivedAtMap(currentMap)
+    local pending = state.pendingTeleport
+    if not pending or pending.locating then
+        return
+    end
+    if currentMap ~= pending.targetMap then
+        return
+    end
+    pending.locating = true
+    local ticket = pending.ticket
+    ExecuteWithDelay(100, function()
+        ExecuteInGameThread(function()
+            runPendingTeleportLocate(ticket, 1)
+        end)
+    end)
+end
+
+local function triggerTeleportToEntry(entry)
+    if not entry or not entry.canTeleport or not entry.npcId or entry.targetMap == "" then
+        return
+    end
+
+    local now = os.clock()
+    if now < state.teleportLockUntil then
+        return
+    end
+
+    if ModCore.Game.IsFighting() then
+        playUIErrorSound()
+        ModCore.UI.Notify("战斗中无法传送", "warning")
+        return
+    end
+
+    local curMap = ModCore.Game.GetCurrentMap() or ""
+    if NON_GAMEPLAY_LEVELS[curMap] then
+        playUIErrorSound()
+        ModCore.UI.Notify("当前场景无法传送", "warning")
+        return
+    end
+
+    local uiSub = getJHNeoUISubsystem()
+    if isDialogCurrentlyOpen(uiSub) then
+        playUIErrorSound()
+        ModCore.UI.Notify("剧情对话中无法传送", "warning")
+        return
+    end
+
+    local world = getCurrentWorld()
+    if not isValid(world) then
+        playUIErrorSound()
+        ModCore.UI.Notify("无法获取当前场景，传送取消", "warning")
+        return
+    end
+
+    state.teleportLockUntil = now + TELEPORT_COOLDOWN_SEC
+
+    local npcId = entry.npcId
+    local npcName = (entry.npcName and entry.npcName ~= "") and entry.npcName or getNPCDisplayName(npcId)
+    if npcName == "" then
+        npcName = tostring(npcId)
+    end
+    local targetMap = entry.targetMap
+    local targetViewName = (entry.targetMapView and entry.targetMapView ~= "") and entry.targetMapView or getMapDisplayName(targetMap)
+    if targetViewName == "" then
+        targetViewName = targetMap
+    end
+
+    -- Case 1: Same level -> instant teleport directly to the live NPC actor without reload
+    if curMap == targetMap then
+        closeMenusToHUD()
+        if tryPlaceHeroNearSceneNPC(npcId) then
+            ModCore.UI.Notify(string.format("已前往 <color=gold>%s</color>", npcName))
+            log(string.format("same-map teleport to NPC %d (%s) in %s", npcId, npcName, curMap))
+            return
+        end
+
+        local fallbackVec = entry.dynamicLoc
+        if not isNonZeroVec(fallbackVec) and entry.isWorldWalk then
+            fallbackVec = getWorldWalkLocation(npcId)
+        end
+        if isNonZeroVec(fallbackVec) then
+            local hero = getHeroActor(world)
+            if teleportHeroNearPoint(hero, fallbackVec) then
+                ModCore.UI.Notify(string.format("已前往 <color=gold>%s</color> 附近", npcName))
+                return
+            end
+        end
+
+        ModCore.UI.Notify(string.format("当前地图未找到 <color=gold>%s</color>（可能暂未出现）", npcName), "warning")
+        return
+    end
+
+    -- Case 2: Cross-level -> native AsyncTaskChangeSceneMap + post-load precise placement
+    local asyncCls = getAsyncChangeMapClass()
+    if not isValid(asyncCls) then
+        ModCore.UI.Notify("传送组件未就绪，请稍后重试", "warning")
+        return
+    end
+
+    local initialLoc = { X = 0.0, Y = 0.0, Z = 0.0 }
+    local hintLoc = nil
+    if (targetMap == "LV_World" or targetMap == "LV_World_2") or entry.isWorldWalk then
+        local walkLoc = getWorldWalkLocation(npcId)
+        if isNonZeroVec(walkLoc) then
+            initialLoc = walkLoc
+            hintLoc = walkLoc
+        end
+    end
+    if not isNonZeroVec(hintLoc) and isNonZeroVec(entry.dynamicLoc) then
+        hintLoc = entry.dynamicLoc
+        -- Leave initialLoc at PlayerStart (0,0,0) for indoor/town safety; post-load step moves hero to live NPC
+        if targetMap == "LV_World" or targetMap == "LV_World_2" then
+            initialLoc = entry.dynamicLoc
+        end
+    end
+
+    state.teleportTicket = state.teleportTicket + 1
+    state.pendingTeleport = {
+        ticket = state.teleportTicket,
+        npcId = npcId,
+        npcName = npcName,
+        fromMap = curMap,
+        targetMap = targetMap,
+        targetViewName = targetViewName,
+        fallbackLoc = hintLoc,
+        startedAt = now,
+        locating = false,
+    }
+
+    closeMenusToHUD()
+
+    local okCall, errCall = pcall(function()
+        asyncCls:ChangeSceneMap(
+            world,
+            UEHelpers.FindOrAddFName(targetMap),
+            initialLoc,
+            3,     -- EGridDirect default facing
+            true,  -- InbPlayIntoSceneAnim
+            true,  -- InbPlayShowSceneAnim
+            true,  -- bInShowHUDOnChanged
+            true,  -- bShowGlobalLoading
+            false  -- bReadSaveData
+        )
+    end)
+
+    if not okCall then
+        clearPendingTeleport()
+        log("ChangeSceneMap failed for " .. tostring(targetMap) .. ": " .. tostring(errCall))
+        ModCore.UI.Notify("前往 " .. targetViewName .. " 失败", "error")
+        return
+    end
+
+    log(string.format("cross-map teleport initiated: %s -> %s for NPC %d (%s)", curMap, targetMap, npcId, npcName))
+end
+
+-- ============================================================================
+-- Cell UI Injection (Subtitle + "前往" Button)
+-- ============================================================================
 
 local function setTextBlockColor(tb, color)
     if not isValid(tb) or not color then
@@ -460,7 +1054,7 @@ local function setTextBlockColor(tb, color)
     end)
 end
 
-local function styleSubtitleTextBlock(tb, templateTb)
+local function styleSmallTextBlock(tb, templateTb, scaleRatio, justification)
     if not isValid(tb) then
         return
     end
@@ -471,7 +1065,7 @@ local function styleSubtitleTextBlock(tb, templateTb)
             tb:SetFont(templateTb.Font)
             local f = tb.Font
             local baseSize = tonumber(f.Size) or 14
-            f.Size = math.max(9, math.floor(baseSize * 0.78))
+            f.Size = math.max(9, math.floor(baseSize * scaleRatio))
             tb:SetFont(f)
         end)
         if okCopy then
@@ -479,14 +1073,14 @@ local function styleSubtitleTextBlock(tb, templateTb)
         else
             local okFallback = pcall(function()
                 tb:SetFont(templateTb.Font)
-                tb:SetRenderScale({ X = 0.78, Y = 0.78 })
+                tb:SetRenderScale({ X = scaleRatio, Y = scaleRatio })
             end)
             styledFont = okFallback
         end
     end
     if not styledFont then
         pcall(function()
-            tb:SetRenderScale({ X = 0.78, Y = 0.78 })
+            tb:SetRenderScale({ X = scaleRatio, Y = scaleRatio })
         end)
     end
 
@@ -495,11 +1089,346 @@ local function styleSubtitleTextBlock(tb, templateTb)
         tb:SetShadowColorAndOpacity({ R = 0.0, G = 0.0, B = 0.0, A = 0.85 })
     end)
     pcall(function()
-        tb:SetJustification(0) -- Left
+        tb:SetJustification(justification or 0)
+    end)
+end
+
+local function preloadNativeGoToTextButtonClass()
+    if state.nativeBtnLoadAttempted then
+        return
+    end
+    state.nativeBtnLoadAttempted = true
+    local cls = StaticFindObject(GPC_BTN_TXT_CLASS_PATH)
+    if not isValid(cls) then
+        pcall(LoadAsset, GPC_BTN_TXT_CLASS_PATH)
+    end
+end
+
+local function getNativeGoToTextButtonClass()
+    local cls = StaticFindObject(GPC_BTN_TXT_CLASS_PATH)
+    return isValid(cls) and cls or nil
+end
+
+local function applyNativeTextButtonStyle(hitBtn, txtName)
+    if not isValid(hitBtn) then
+        return
+    end
+
+    local targetFontSize = 11
+    if isValid(txtName) then
+        pcall(function()
+            local baseSize = tonumber(txtName.Font.Size) or 14
+            targetFontSize = math.max(10, math.floor(baseSize * 0.78))
+        end)
+    end
+
+    pcall(function()
+        hitBtn.bEnableDoubleClick = false
+        hitBtn.bIsFocusable = false
+    end)
+
+    pcall(function()
+        hitBtn.TXT_Title = FText("前往")
+    end)
+
+    pcall(function()
+        local tb = hitBtn.txt or hitBtn.TXT
+        if isValid(tb) then
+            tb:SetText(FText("前往"))
+            local f = tb.Font
+            if f ~= nil then
+                f.Size = targetFontSize
+                tb:SetFont(f)
+            end
+            tb:SetJustification(1) -- Center
+        end
+    end)
+
+    pcall(function()
+        local btnMain = hitBtn.BtnMain
+        if isValid(btnMain) then
+            btnMain.IsFocusable = false
+        end
+    end)
+end
+
+local function createStyledTooltip(owner, templateTb)
+    local borderClass = StaticFindObject("/Script/UMG.Border")
+    local textClass = StaticFindObject("/Script/UMG.TextBlock")
+    if not isValid(borderClass) or not isValid(textClass) then
+        return nil
+    end
+
+    local okO, tipOuter = pcall(StaticConstructObject, borderClass, owner)
+    local okI, tipInner = pcall(StaticConstructObject, borderClass, owner)
+    local okT, tipText = pcall(StaticConstructObject, textClass, owner)
+    if not (okO and isValid(tipOuter) and okI and isValid(tipInner) and okT and isValid(tipText)) then
+        return nil
+    end
+
+    pcall(function()
+        tipOuter:SetBrushColor(COLOR_TIP_BORDER)
+        tipOuter:SetPadding({ Left = 1.0, Top = 1.0, Right = 1.0, Bottom = 1.0 })
+        tipOuter:SetHorizontalAlignment(0)
+        tipOuter:SetVerticalAlignment(0)
+        tipOuter:SetContent(tipInner)
+    end)
+
+    pcall(function()
+        tipInner:SetBrushColor(COLOR_TIP_BG)
+        tipInner:SetPadding({ Left = 10.0, Top = 5.0, Right = 10.0, Bottom = 5.0 })
+        tipInner:SetHorizontalAlignment(2)
+        tipInner:SetVerticalAlignment(2)
+        tipInner:SetContent(tipText)
+    end)
+
+    styleSmallTextBlock(tipText, templateTb, 0.86, 0)
+    setTextBlockColor(tipText, COLOR_TIP_TEXT)
+
+    return {
+        outer = tipOuter,
+        inner = tipInner,
+        text = tipText,
+    }
+end
+
+local function createGoToButtonWidgets(cell, ctValid, txtName, origX, origY)
+    -- Place the button in CT_Valid's parent CanvasPanel (NeoUICanvasPanelBase_37) with high ZOrder
+    -- so it sits ABOVE BTN_LikingListCell (which overlays CT_Valid at ZOrder=0 and would otherwise
+    -- swallow all mouse clicks before they reach children inside CT_Valid).
+    local btnHostCanvas = ctValid
+    pcall(function()
+        local parent = ctValid:GetParent()
+        if isValid(parent) and parent.AddChildToCanvas ~= nil then
+            btnHostCanvas = parent
+        end
+    end)
+
+    local btnX = origX + GOTO_BTN_OFFSET_X
+    local btnY = origY
+
+    -- Preferred: native game stone/ink 3-state text button (JHGPCBtn_TXT_C -> jh_btn_normal/hover/Press)
+    local nativeTxtBtnClass = getNativeGoToTextButtonClass()
+    if isValid(nativeTxtBtnClass) then
+        local hitBtn = createUserWidgetSafe(nativeTxtBtnClass, cell)
+        if isValid(hitBtn) then
+            applyNativeTextButtonStyle(hitBtn, txtName)
+            local okBSlot, btnSlot = pcall(function()
+                return btnHostCanvas:AddChildToCanvas(hitBtn)
+            end)
+            if okBSlot and isValid(btnSlot) then
+                pcall(function()
+                    btnSlot:SetAnchors({
+                        Minimum = { X = 0.0, Y = 0.5 },
+                        Maximum = { X = 0.0, Y = 0.5 },
+                    })
+                    btnSlot:SetAlignment({ X = 0.0, Y = 0.5 })
+                    btnSlot:SetAutoSize(false)
+                    btnSlot:SetSize({ X = GOTO_BTN_WIDTH, Y = GOTO_BTN_HEIGHT })
+                    btnSlot:SetPosition({ X = btnX, Y = btnY })
+                    btnSlot:SetZOrder(20)
+                    hitBtn:SetVisibility(VIS_COLLAPSED)
+                end)
+
+                -- Re-apply compact font/centering after NativeConstruct finishes
+                ExecuteInGameThread(function()
+                    applyNativeTextButtonStyle(hitBtn, txtName)
+                end)
+                ExecuteWithDelay(50, function()
+                    ExecuteInGameThread(function()
+                        applyNativeTextButtonStyle(hitBtn, txtName)
+                    end)
+                end)
+
+                local tooltip = createStyledTooltip(cell, txtName)
+                if tooltip and hitBtn.SetToolTip then
+                    pcall(function()
+                        hitBtn:SetToolTip(tooltip.outer)
+                    end)
+                end
+
+                local okBtnAddr, btnAddr = pcall(function()
+                    return hitBtn:GetAddress()
+                end)
+
+                return {
+                    outerBorder = nil,
+                    hitBtn = hitBtn,
+                    btnAddr = okBtnAddr and btnAddr or nil,
+                    tooltip = tooltip,
+                }
+            end
+        end
+    end
+
+    -- Fallback: styled ink/gold UBorder + transparent JHGPCBtn_C click target
+    local borderClass = StaticFindObject("/Script/UMG.Border")
+    local textClass = StaticFindObject("/Script/UMG.TextBlock")
+    if not isValid(borderClass) or not isValid(textClass) then
+        return nil
+    end
+
+    local btnClass = nil
+    pcall(function()
+        if isValid(cell.BTN_LikingListCell) then
+            btnClass = cell.BTN_LikingListCell:GetClass()
+        end
+    end)
+    if not isValid(btnClass) then
+        btnClass = StaticFindObject(GPC_BTN_CLASS_PATH)
+    end
+    if not isValid(btnClass) then
+        return nil
+    end
+
+    local okO, outerBorder = pcall(StaticConstructObject, borderClass, cell)
+    local okI, innerBorder = pcall(StaticConstructObject, borderClass, cell)
+    local okT, labelText = pcall(StaticConstructObject, textClass, cell)
+    local hitBtn = createUserWidgetSafe(btnClass, cell)
+    if not (okO and isValid(outerBorder) and okI and isValid(innerBorder)
+        and okT and isValid(labelText) and isValid(hitBtn)) then
+        return nil
+    end
+
+    local okOSlot, outerSlot = pcall(function()
+        return btnHostCanvas:AddChildToCanvas(outerBorder)
+    end)
+    local okBSlot, btnSlot = pcall(function()
+        return btnHostCanvas:AddChildToCanvas(hitBtn)
+    end)
+    if not (okOSlot and isValid(outerSlot) and okBSlot and isValid(btnSlot)) then
+        return nil
+    end
+
+    pcall(function()
+        outerBorder:SetBrushColor(COLOR_BTN_BORDER)
+        outerBorder:SetPadding({ Left = 1.0, Top = 1.0, Right = 1.0, Bottom = 1.0 })
+        outerBorder:SetHorizontalAlignment(0) -- Fill
+        outerBorder:SetVerticalAlignment(0)   -- Fill
+        outerBorder:SetContent(innerBorder)
+        outerBorder:SetVisibility(VIS_COLLAPSED)
+    end)
+
+    pcall(function()
+        innerBorder:SetBrushColor(COLOR_BTN_BG)
+        innerBorder:SetPadding({ Left = 0.0, Top = 0.0, Right = 0.0, Bottom = 0.0 })
+        innerBorder:SetHorizontalAlignment(2) -- Center
+        innerBorder:SetVerticalAlignment(2)   -- Center
+        local contentSlot = innerBorder:SetContent(labelText)
+        if isValid(contentSlot) then
+            pcall(function()
+                contentSlot:SetHorizontalAlignment(2)
+                contentSlot:SetVerticalAlignment(2)
+            end)
+        end
+        innerBorder:SetVisibility(VIS_HIT_TEST_INVISIBLE)
+    end)
+
+    styleSmallTextBlock(labelText, txtName, 0.80, 1)
+    setTextBlockColor(labelText, COLOR_BTN_TEXT)
+    pcall(function()
+        labelText:SetText(FText("前往"))
+        labelText:SetVisibility(VIS_HIT_TEST_INVISIBLE)
+    end)
+
+    pcall(function()
+        outerSlot:SetAnchors({
+            Minimum = { X = 0.0, Y = 0.5 },
+            Maximum = { X = 0.0, Y = 0.5 },
+        })
+        outerSlot:SetAlignment({ X = 0.0, Y = 0.5 })
+        outerSlot:SetAutoSize(false)
+        outerSlot:SetSize({ X = GOTO_BTN_WIDTH, Y = GOTO_BTN_HEIGHT })
+        outerSlot:SetPosition({ X = btnX, Y = btnY })
+        outerSlot:SetZOrder(18)
+    end)
+
+    pcall(function()
+        hitBtn.bEnableDoubleClick = false
+        hitBtn.bIsFocusable = false
     end)
     pcall(function()
-        tb:SetVisibility(VIS_COLLAPSED)
+        btnSlot:SetAnchors({
+            Minimum = { X = 0.0, Y = 0.5 },
+            Maximum = { X = 0.0, Y = 0.5 },
+        })
+        btnSlot:SetAlignment({ X = 0.0, Y = 0.5 })
+        btnSlot:SetAutoSize(false)
+        btnSlot:SetSize({ X = GOTO_BTN_WIDTH, Y = GOTO_BTN_HEIGHT })
+        btnSlot:SetPosition({ X = btnX, Y = btnY })
+        btnSlot:SetZOrder(20)
+        hitBtn:SetVisibility(VIS_COLLAPSED)
     end)
+
+    local tooltip = createStyledTooltip(cell, txtName)
+    if tooltip and hitBtn.SetToolTip then
+        pcall(function()
+            hitBtn:SetToolTip(tooltip.outer)
+        end)
+    end
+
+    local okBtnAddr, btnAddr = pcall(function()
+        return hitBtn:GetAddress()
+    end)
+
+    return {
+        outerBorder = outerBorder,
+        innerBorder = innerBorder,
+        labelText = labelText,
+        hitBtn = hitBtn,
+        btnAddr = okBtnAddr and btnAddr or nil,
+        tooltip = tooltip,
+    }
+end
+
+local function isEntryStillAttached(entry, cell)
+    if not entry or not isValid(entry.cell) or not isValid(entry.mapText) or not isValid(entry.mapSlot) then
+        return false
+    end
+    local ctValid = cell.CT_Valid
+    if not isValid(ctValid) then
+        return false
+    end
+    local okParent, sameParent = pcall(function()
+        local p = entry.mapText:GetParent()
+        return isValid(p) and p:GetAddress() == ctValid:GetAddress()
+    end)
+    return okParent and sameParent
+end
+
+local function pruneInvalidCellWidgets()
+    for addr, entry in pairs(state.cellWidgets) do
+        local keep = isValid(entry.cell) and isValid(entry.mapText) and isValid(entry.mapSlot)
+        if keep and isValid(entry.cell.CT_Valid) then
+            local okP, sameP = pcall(function()
+                local p = entry.mapText:GetParent()
+                return isValid(p) and p:GetAddress() == entry.cell.CT_Valid:GetAddress()
+            end)
+            if not (okP and sameP) then
+                keep = false
+            end
+        end
+        if not keep then
+            if entry.gotoBtnAddr then
+                state.teleportBtnToEntry[entry.gotoBtnAddr] = nil
+            end
+            state.cellWidgets[addr] = nil
+        elseif entry.gotoBtn ~= nil and not isValid(entry.gotoBtn) then
+            if entry.gotoBtnAddr then
+                state.teleportBtnToEntry[entry.gotoBtnAddr] = nil
+            end
+            entry.gotoOuter = nil
+            entry.gotoBtn = nil
+            entry.gotoBtnAddr = nil
+            entry.gotoTooltip = nil
+            entry.lastTip = nil
+        end
+    end
+    for btnAddr, entry in pairs(state.teleportBtnToEntry) do
+        if not entry or not isValid(entry.cell) or not isValid(entry.gotoBtn) then
+            state.teleportBtnToEntry[btnAddr] = nil
+        end
+    end
 end
 
 local function getOrCreateCellEntry(cell)
@@ -515,8 +1444,28 @@ local function getOrCreateCellEntry(cell)
     end
 
     local entry = state.cellWidgets[addr]
-    if entry and isValid(entry.cell) and isValid(entry.mapText) and isValid(entry.mapSlot) then
+    if isEntryStillAttached(entry, cell) then
+        -- If the cell survived a map change but its PlayerController-owned button did not, rebuild only the button
+        if entry.gotoBtn == nil or not isValid(entry.gotoBtn) then
+            if entry.gotoBtnAddr then
+                state.teleportBtnToEntry[entry.gotoBtnAddr] = nil
+            end
+            local gotoUI = createGoToButtonWidgets(cell, cell.CT_Valid, cell.TXT_name, entry.origX, entry.origY)
+            entry.gotoOuter = gotoUI and gotoUI.outerBorder or nil
+            entry.gotoBtn = gotoUI and gotoUI.hitBtn or nil
+            entry.gotoBtnAddr = gotoUI and gotoUI.btnAddr or nil
+            entry.gotoTooltip = gotoUI and gotoUI.tooltip or nil
+            entry.lastTip = nil
+            if entry.gotoBtnAddr then
+                state.teleportBtnToEntry[entry.gotoBtnAddr] = entry
+            end
+        end
         return entry
+    end
+
+    -- Clean up old button lookup if reusing this address slot
+    if entry and entry.gotoBtnAddr then
+        state.teleportBtnToEntry[entry.gotoBtnAddr] = nil
     end
 
     local ctValid = cell.CT_Valid
@@ -532,7 +1481,6 @@ local function getOrCreateCellEntry(cell)
             local pos = nameSlot:GetPosition()
             if pos then
                 origX = pos.X
-                -- Guard against double-shifting if an old entry was invalidated while shifted
                 origY = (math.abs(pos.Y) > 1.0) and 0.0 or pos.Y
             end
         end
@@ -566,27 +1514,66 @@ local function getOrCreateCellEntry(cell)
         mapSlot:SetZOrder(5)
     end)
 
-    styleSubtitleTextBlock(mapText, txtName)
+    styleSmallTextBlock(mapText, txtName, 0.78, 0)
     setTextBlockColor(mapText, COLOR_MAP)
+    pcall(function()
+        mapText:SetVisibility(VIS_COLLAPSED)
+    end)
+
+    local gotoUI = createGoToButtonWidgets(cell, ctValid, txtName, origX, origY)
 
     entry = {
         cell = cell,
         mapText = mapText,
         mapSlot = mapSlot,
+        gotoOuter = gotoUI and gotoUI.outerBorder or nil,
+        gotoBtn = gotoUI and gotoUI.hitBtn or nil,
+        gotoBtnAddr = gotoUI and gotoUI.btnAddr or nil,
+        gotoTooltip = gotoUI and gotoUI.tooltip or nil,
         origX = origX,
         origY = origY,
         lastText = nil,
         lastColorKey = nil,
         shifted = false,
+        -- Current bound NPC state for teleport clicks
+        npcId = nil,
+        npcName = "",
+        targetMap = "",
+        targetMapView = "",
+        dynamicLoc = nil,
+        isWorldWalk = false,
+        canTeleport = false,
     }
     state.cellWidgets[addr] = entry
+    if entry.gotoBtnAddr then
+        state.teleportBtnToEntry[entry.gotoBtnAddr] = entry
+    end
     return entry
+end
+
+local function setGoToButtonVisible(entry, show)
+    if not entry then
+        return
+    end
+    if isValid(entry.gotoOuter) then
+        pcall(function()
+            entry.gotoOuter:SetVisibility(show and VIS_HIT_TEST_INVISIBLE or VIS_COLLAPSED)
+        end)
+    end
+    if isValid(entry.gotoBtn) then
+        pcall(function()
+            entry.gotoBtn:SetVisibility(show and VIS_VISIBLE or VIS_COLLAPSED)
+        end)
+    end
 end
 
 local function restoreCellLayout(cell, entry)
     if not entry then
         return
     end
+    entry.npcId = nil
+    entry.canTeleport = false
+    setGoToButtonVisible(entry, false)
     if isValid(entry.mapText) then
         pcall(function()
             entry.mapText:SetVisibility(VIS_COLLAPSED)
@@ -643,14 +1630,14 @@ local function updateLikingCell(cell)
         return
     end
 
-    local npcId = resolveNPCIdForCell(cell, cellIndex, cellName, cellLiking, cellPortrait)
+    local npcId = resolveNPCIdForCell(cellIndex, cellName, cellLiking, cellPortrait)
     if not npcId then
         restoreCellLayout(cell, existingEntry)
         return
     end
 
-    local label, colorKey = resolveNPCLocationLabel(npcId)
-    if label == "" then
+    local info = resolveNPCLocationInfo(npcId)
+    if info.label == "" then
         restoreCellLayout(cell, existingEntry)
         return
     end
@@ -660,22 +1647,30 @@ local function updateLikingCell(cell)
         return
     end
 
-    if entry.lastText ~= label then
+    entry.npcId = npcId
+    entry.npcName = cellName
+    entry.targetMap = info.targetMap
+    entry.targetMapView = info.targetMapView
+    entry.dynamicLoc = info.dynamicLoc
+    entry.isWorldWalk = info.isWorldWalk
+    entry.canTeleport = info.canTeleport
+
+    if entry.lastText ~= info.label then
         pcall(function()
-            entry.mapText:SetText(FText(label))
+            entry.mapText:SetText(FText(info.label))
         end)
-        entry.lastText = label
+        entry.lastText = info.label
     end
 
-    if entry.lastColorKey ~= colorKey then
+    if entry.lastColorKey ~= info.colorKey then
         local color = COLOR_MAP
-        if colorKey == "party" then
+        if info.colorKey == "party" then
             color = COLOR_PARTY
-        elseif colorKey == "hidden" then
+        elseif info.colorKey == "hidden" then
             color = COLOR_HIDDEN
         end
         setTextBlockColor(entry.mapText, color)
-        entry.lastColorKey = colorKey
+        entry.lastColorKey = info.colorKey
     end
 
     if not entry.shifted and isValid(cell.TXT_name) then
@@ -691,16 +1686,31 @@ local function updateLikingCell(cell)
     pcall(function()
         entry.mapText:SetVisibility(VIS_HIT_TEST_INVISIBLE)
     end)
+
+    local showGoTo = config.enableTeleport and info.canTeleport and (not info.inParty)
+    setGoToButtonVisible(entry, showGoTo)
+
+    if showGoTo and isValid(entry.gotoBtn) then
+        local curMap = ModCore.Game.GetCurrentMap() or ""
+        local tipStr
+        if curMap ~= "" and curMap == info.targetMap then
+            tipStr = string.format("定位至 %s（当前地图）", cellName)
+        else
+            tipStr = string.format("前往 %s · %s", info.targetMapView, cellName)
+        end
+        if entry.lastTip ~= tipStr then
+            if entry.gotoTooltip and isValid(entry.gotoTooltip.text) then
+                pcall(function()
+                    entry.gotoTooltip.text:SetText(FText(tipStr))
+                end)
+            end
+            entry.lastTip = tipStr
+        end
+    end
 end
 
 local function refreshAllCells()
-    -- Prune stale widget references
-    for addr, entry in pairs(state.cellWidgets) do
-        if not isValid(entry.cell) or not isValid(entry.mapText) then
-            state.cellWidgets[addr] = nil
-        end
-    end
-
+    pruneInvalidCellWidgets()
     state.friendSnapshot = nil
 
     for _, target in ipairs(CELL_TARGETS) do
@@ -715,6 +1725,55 @@ local function refreshAllCells()
     end
 end
 
+-- ============================================================================
+-- Hooks & ModManagerCore Lifecycle
+-- ============================================================================
+
+local function tryHookBtnPress()
+    if state.btnPressHooked then
+        return true
+    end
+
+    local fnObj = StaticFindObject(BTN_PRESS_FUNC_PATH)
+    if not isValid(fnObj) then
+        return false
+    end
+
+    local ok, err = pcall(RegisterHook, BTN_PRESS_FUNC_PATH, function(selfParam)
+        if not config.enabled or not config.enableTeleport then
+            return
+        end
+        local okSelf, btn = pcall(function()
+            return selfParam:get()
+        end)
+        if not okSelf or not isValid(btn) then
+            return
+        end
+        local okAddr, btnAddr = pcall(function()
+            return btn:GetAddress()
+        end)
+        if not okAddr or not btnAddr then
+            return
+        end
+        local entry = state.teleportBtnToEntry[btnAddr]
+        if entry and entry.canTeleport and isValid(entry.cell) and isValid(entry.gotoBtn) then
+            log(string.format("goto button clicked: npcId=%s name=%s targetMap=%s", tostring(entry.npcId), tostring(entry.npcName), tostring(entry.targetMap)))
+            ExecuteInGameThread(function()
+                pcall(triggerTeleportToEntry, entry)
+            end)
+        end
+    end)
+
+    if ok then
+        state.btnPressHooked = true
+        log("hooked JHNeoUIGamepadConfirmButton:HandleBtnMainPress")
+        return true
+    end
+
+    log("hook failed for HandleBtnMainPress: " .. tostring(err))
+    return false
+end
+
 local function tryHookCellTarget(target)
     if state.hookedFuncs[target.funcPath] then
         return true
@@ -726,9 +1785,6 @@ local function tryHookCellTarget(target)
     end
 
     -- EVT_RenderView is a Blueprint script event, so UE4SS invokes the 2nd parameter only.
-    -- InternalDataObj is already bound before EVT_RenderView runs, and the Blueprint only
-    -- updates TXT_name/TXT_Count/TXT_Rank/IMG_Portrait without touching slot positions or
-    -- our added subtitle widget.
     local ok, err = pcall(RegisterHook, target.funcPath, function(selfParam)
         local okSelf, cell = pcall(function()
             return selfParam:get()
@@ -750,6 +1806,7 @@ local function tryHookCellTarget(target)
 end
 
 local function ensureAllHooks()
+    tryHookBtnPress()
     for _, target in ipairs(CELL_TARGETS) do
         tryHookCellTarget(target)
     end
@@ -771,6 +1828,7 @@ local function installHooks()
     end
     state.hooksInstalled = true
 
+    preloadNativeGoToTextButtonClass()
     ensureAllHooks()
     refreshAllCells()
 
@@ -793,10 +1851,12 @@ local function installHooks()
             if not target then
                 return
             end
+            tryHookBtnPress()
             tryHookCellTarget(target)
             pcall(updateLikingCell, newEntry)
             ExecuteWithDelay(60, function()
                 ExecuteInGameThread(function()
+                    tryHookBtnPress()
                     tryHookCellTarget(target)
                     refreshAllCells()
                 end)
@@ -804,15 +1864,16 @@ local function installHooks()
         end)
     end)
 
-    -- Also catch LikingView creation as a secondary trigger
     for _, target in ipairs(CELL_TARGETS) do
         pcall(NotifyOnNewObject, target.viewClass, function()
             ExecuteInGameThread(function()
+                tryHookBtnPress()
                 tryHookCellTarget(target)
                 refreshAllCells()
             end)
             ExecuteWithDelay(120, function()
                 ExecuteInGameThread(function()
+                    tryHookBtnPress()
                     tryHookCellTarget(target)
                     refreshAllCells()
                 end)
@@ -822,6 +1883,7 @@ local function installHooks()
 end
 
 local function onConfigChanged()
+    ModCore.Menu.SetEnabled(MOD_ID, "enable_teleport", config.enabled)
     ModCore.Menu.SetEnabled(MOD_ID, "party_mode", config.enabled)
     ModCore.Menu.SetEnabled(MOD_ID, "show_hidden_tag", config.enabled)
     ExecuteInGameThread(function()
@@ -845,6 +1907,16 @@ local function registerMenu()
                         default = config.enabled,
                         onChange = function(val)
                             config.enabled = val == true
+                            onConfigChanged()
+                        end,
+                    },
+                    {
+                        type = "toggle",
+                        key = "enable_teleport",
+                        label = "显示「前往」传送按钮",
+                        default = config.enableTeleport,
+                        onChange = function(val)
+                            config.enableTeleport = val == true
                             onConfigChanged()
                         end,
                     },
@@ -875,19 +1947,66 @@ local function registerMenu()
     })
 
     config.enabled = ModCore.Menu.Get(MOD_ID, "enabled") ~= false
+    config.enableTeleport = ModCore.Menu.Get(MOD_ID, "enable_teleport") ~= false
     local savedPartyMode = tostring(ModCore.Menu.Get(MOD_ID, "party_mode") or PARTY_MODE_ONLY)
     config.partyMode = (savedPartyMode == PARTY_MODE_WITH_MAP) and PARTY_MODE_WITH_MAP or PARTY_MODE_ONLY
     config.showHiddenTag = ModCore.Menu.Get(MOD_ID, "show_hidden_tag") ~= false
 
+    ModCore.Menu.SetEnabled(MOD_ID, "enable_teleport", config.enabled)
     ModCore.Menu.SetEnabled(MOD_ID, "party_mode", config.enabled)
     ModCore.Menu.SetEnabled(MOD_ID, "show_hidden_tag", config.enabled)
 end
 
-local function start()
-    registerMenu()
+local function registerEvents()
     ModCore.Game.OnReady(function()
         installHooks()
     end)
+
+    ModCore.Game.OnSceneEntered(function(currentMap)
+        onArrivedAtMap(currentMap)
+    end)
+
+    ModCore.Game.OnMapChanged(function(newMap)
+        -- Prune destroyed widget/button caches from the torn-down level while preserving any persistent UI cells
+        pruneInvalidCellWidgets()
+        state.friendSnapshot = nil
+        ExecuteWithDelay(300, function()
+            ExecuteInGameThread(function()
+                pruneInvalidCellWidgets()
+            end)
+        end)
+
+        local pending = state.pendingTeleport
+        if not pending then
+            return
+        end
+        if newMap == pending.targetMap then
+            -- Secondary trigger in case OnSceneEntered is skipped on certain indoor sub-levels
+            local ticket = pending.ticket
+            ExecuteWithDelay(700, function()
+                ExecuteInGameThread(function()
+                    local curPending = state.pendingTeleport
+                    if curPending and curPending.ticket == ticket and not curPending.locating then
+                        onArrivedAtMap(newMap)
+                    end
+                end)
+            end)
+        elseif newMap ~= pending.fromMap then
+            -- Player loaded a save or transitioned to an unrelated map (e.g., title screen)
+            clearPendingTeleport()
+        end
+    end)
+
+    ModCore.Game.OnBattleStart(function()
+        clearPendingTeleport()
+    end)
+    -- Note: Do NOT clear pendingTeleport in OnSaveLoaded, because ModCore.Game.OnSaveLoaded
+    -- fires on PlayerController:ClientRestart during every cross-map transition!
+end
+
+local function start()
+    registerMenu()
+    registerEvents()
     log("loaded")
 end
 
