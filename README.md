@@ -25,7 +25,8 @@
 7. [`SleepSoundMod`](examples/SleepSoundMod/Scripts/main.lua)：睡眠音效（开关 + 带 `%` 后缀音量滑块）
 8. [`BattleSpeedMod`](examples/BattleSpeedMod/Scripts/main.lua)：战斗四倍速（支持 `1x → 2x → 4x` 三段循环 / `1x ↔ 4x` 直接替换，附原版水墨风格 `×4` 按钮图标）
 9. [`TreasureGuideMod`](examples/TreasureGuideMod/Scripts/main.lua)：宝箱位置指引（HUD 浮标与屏幕边缘水墨方向箭头 + 距离显示，支持仅最近/全图/仅屏幕外模式、过图剩余宝箱播报与热键开关）
-10. [`DebugTraceMod`](examples/DebugTraceMod/Scripts/main.lua)：调试函数追踪（默认折叠 `collapsed = true` + 按需延迟挂钩）
+10. [`LikingLocationMod`](examples/LikingLocationMod/Scripts/main.lua)：好感地图显示（在属性 → 好感列表每个 NPC 名称下方以副标题显示当前/常驻地图，支持队中状态、剧情动态迁徙与暂隐标注、同名 NPC 精准消歧）
+11. [`DebugTraceMod`](examples/DebugTraceMod/Scripts/main.lua)：调试函数追踪（默认折叠 `collapsed = true` + 按需延迟挂钩）
 
 ## 构建与安装
 
