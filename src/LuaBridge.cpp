@@ -266,7 +266,11 @@ namespace ModManagerCore
                 end
                 patch.attempts = patch.attempts + 1
                 if patch.attempts <= 120 then
-                    ExecuteWithDelay(1000, tryApply)
+                    if type(ExecuteInGameThreadWithDelay) == "function" then
+                        ExecuteInGameThreadWithDelay(1000, tryApply)
+                    else
+                        ExecuteWithDelay(1000, tryApply)
+                    end
                 end
             end)
         end
