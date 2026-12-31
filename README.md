@@ -26,7 +26,8 @@
 8. [`BattleSpeedMod`](examples/BattleSpeedMod/Scripts/main.lua)：战斗四倍速（支持 `1x → 2x → 4x` 三段循环 / `1x ↔ 4x` 直接替换，附原版水墨风格 `×4` 按钮图标）
 9. [`TreasureGuideMod`](examples/TreasureGuideMod/Scripts/main.lua)：宝箱位置指引（HUD 浮标与屏幕边缘水墨方向箭头 + 距离显示，支持仅最近/全图/仅屏幕外模式、过图剩余宝箱播报与热键开关）
 10. [`LikingLocationMod`](examples/LikingLocationMod/Scripts/main.lua)：好感地图显示（在属性 → 好感列表每个 NPC 名称下方以副标题显示当前/常驻地图，支持一键「前往」传送至非队中 NPC 位置、队中状态、剧情动态迁徙与暂隐标注、同名 NPC 精准消歧）
-11. [`DebugTraceMod`](examples/DebugTraceMod/Scripts/main.lua)：调试函数追踪（默认折叠 `collapsed = true` + 按需延迟挂钩）
+11. [`AvailableQuestsMod`](examples/AvailableQuestsMod/Scripts/main.lua)：可接取任务列表（在原生任务界面注入第四个「可接取」手风琴抽屉，全量覆盖 NPC 对话、场景触发盒与道具触发任务，对「仅差队友在队即可触发」的支线金色高亮并提示队友位置，支持可选开关启用一键「前往」传送，默认关闭）
+12. [`DebugTraceMod`](examples/DebugTraceMod/Scripts/main.lua)：调试函数追踪（默认折叠 `collapsed = true` + 按需延迟挂钩）
 
 ## 构建与安装
 
